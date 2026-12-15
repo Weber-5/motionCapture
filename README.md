@@ -35,6 +35,8 @@ uv sync --locked --python 3.12 --extra cuda
 
 仅需快速看效果时，可从设置里选择“解析已缓存的公开样例”。公开样例与模拟数据均不能代替现场测量。
 
+“停止录制”会校验片段并保留预览。“取消录制”会保留未完成片段、释放四路相机并返回设备连接页。再次录制前请重新连接、核对或载入已保存的标定，并重新标记 LED。
+
 ## 数据与模型
 
 真实与模拟的应用目录分别为 `.local/studio/` 和 `.local/studio-simulated/`。动作片段在 `captures/`，标定文件在 `calibration/`，每次解析写入新的 `results/` 子目录。未通过校验的录像没有完成清单，禁止手工将其改成成功状态。保留原始目录用于排查。手机视频仍可用 `calibrate` 和 `solve --events` 或 `solve --synced`，USB 则使用 `calibrate-usb`、`sync` 和 `solve --led` 或人工事件。查看 `python -m motioncapture --help` 获取命令。

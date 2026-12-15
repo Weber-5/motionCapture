@@ -360,7 +360,12 @@ class Station:
             elif op == "cancel-recording":
                 self.rig.cancel()
                 self.current = None
-                self.notice = "已取消。未完成的片段保留在本地，不会用于解析。"
+                self.rois.clear()
+                self.calibration.reset()
+                self.motion_rig = None
+                self.notice = (
+                    "录制已取消，设备已释放。未完成片段保留在本地。重录前请重新连接并核对标定。"
+                )
             elif op in ("disconnect", "exit", "leave"):
                 if op == "disconnect" and self.rig.clip:
                     raise ValueError("请先停止录制")

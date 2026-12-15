@@ -541,8 +541,12 @@ $("record").onclick = async () => {
   if (state.recording) await act("stop");
   else await act("start", { stage: "motion", trial: $("trial").value });
 };
-$("cancel-take").onclick = () => {
-  if (confirm("取消将保留未完成片段，不能用于解析。确定取消？")) act("cancel-recording");
+$("cancel-take").onclick = async () => {
+  if (!confirm("取消将释放全部摄像头，未完成片段仅保留在本地。确定取消？")) return;
+  if (await act("cancel-recording")) {
+    step = "connect";
+    go("equipment");
+  }
 };
 $("inspect").onclick = () => {
   const take = state.completed.motion;

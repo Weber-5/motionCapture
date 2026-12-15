@@ -199,10 +199,7 @@ class Rig:
         clip.__exit__(type(exc), exc, exc.__traceback__)
 
     def cancel(self):
-        with self.lock:
-            if not self.clip:
-                raise ValueError("No active recording")
-            self._abort(RuntimeError("Recording cancelled by operator"))
+        self.close(cancelled=True)
 
     def capacity(self, path):
         with self.lock:
@@ -345,11 +342,14 @@ class Rig:
     def stop(self):
         return self.detach().finish()
 
-    def close(self):
+    def close(self, *, cancelled=False):
         with self.lock:
+            if cancelled and not self.clip:
+                raise ValueError("No active recording")
             self.closing.set()
             if self.clip:
-                self._abort(RuntimeError("Recording interrupted"))
+                reason = "Recording cancelled by operator" if cancelled else "Recording interrupted"
+                self._abort(RuntimeError(reason))
         if self.monitor and self.monitor.is_alive():
             self.monitor.join()
         elif self.monitor is None:

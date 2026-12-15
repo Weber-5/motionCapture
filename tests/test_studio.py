@@ -87,3 +87,41 @@ def test_station_allows_one_camera_but_never_records_or_rebinds_it(scratch, monk
         assert not station.snapshot()["views"]
     finally:
         station.close()
+
+
+def test_cancel_recording_releases_devices_before_reconnect(scratch, monkeypatch):
+    from motioncapture.recording import INCOMPLETE, MANIFEST
+    from motioncapture.simulation import SimulatedCamera
+
+    monkeypatch.chdir(scratch)
+    released = []
+    monkeypatch.setattr(SimulatedCamera, "close", lambda camera: released.append(camera.index))
+    station = Station(scratch, True)
+    connect = {"op": "connect", "bindings": dict(zip(NAMES, [d.id for d in VIRTUAL]))}
+
+    def ready():
+        deadline = time.monotonic() + 5
+        while not station.snapshot()["ready"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+
+    try:
+        station.action(connect)
+        ready()
+        workers = [v.worker for v in station.rig.views.values()]
+        station.action({"op": "mark", "slot": "cam01", "point": [315, 240]})
+        take = station.action({"op": "start", "stage": "motion"})["current"]["id"]
+        result = station.action({"op": "cancel-recording"})
+        assert sorted(released) == [0, 1, 2, 3]
+        assert not any(t.is_alive() for t in workers)
+        assert result["views"] == {} and not result["ready"] and result["rois"] == {}
+        assert result["current"] is None and result["recording"] is None
+        assert not (station.takes / take / MANIFEST).exists()
+        assert b"cancelled" in (station.takes / take / INCOMPLETE).read_bytes()
+        station.action(connect)
+        ready()
+        with pytest.raises(ValueError, match="No active recording"):
+            station.action({"op": "cancel-recording"})
+        assert station.snapshot()["ready"]
+    finally:
+        station.close()
