@@ -1,0 +1,248 @@
+"""Drive the real loopback UI with a disposable rig and the current run's public result."""
+
+import csv
+import math
+import shutil
+import threading
+from contextlib import chdir
+from zipfile import ZipFile
+
+import numpy as np
+from harness import Blocked, dump, require
+from journeys import NAMES
+
+
+def _check_csv(rows, folder, frame):
+    with np.load(folder / "capture.npz", allow_pickle=False) as data:
+        xyz = data["xyz_m"][frame]
+        coords = np.vstack([xyz, data["derived_xyz_m"][frame]])
+        names = [
+            *map(str, range(133)),
+            *("synthpose:" + s for s in data["additional_marker_names"]),
+            *data["derived_ids"],
+        ]
+        require([row["point_id"] for row in rows] == names, "Export point order changed")
+        np.testing.assert_allclose(
+            [float(r["time_s"]) for r in rows], data["time_s"][frame], atol=1e-9
+        )
+        np.testing.assert_allclose(
+            [[float(row[k] or "nan") for k in ("x_m", "y_m", "z_m")] for row in rows],
+            coords,
+            atol=1e-8,
+            equal_nan=True,
+        )
+        for i, row in enumerate(rows):
+            require(int(row["valid"]) == np.isfinite(coords[i]).all(), "Incorrect validity flag")
+            if i < len(xyz):
+                count = int(data["inliers"][:, frame, i].sum())
+                require(int(row["views"]) == count, "Incorrect inlier count")
+                np.testing.assert_allclose(
+                    float(row["rms_px"] or "nan"),
+                    data["rms_px"][frame, i],
+                    atol=1e-7,
+                    equal_nan=True,
+                )
+            else:
+                require(not row["rms_px"] and not row["views"], "Derived quality must be blank")
+            if row["angle_name"]:
+                index = list(data["angle_columns"]).index(row["angle_name"])
+                np.testing.assert_allclose(
+                    float(row["angle_deg"] or "nan"),
+                    data["joint_angles_deg"][frame, index],
+                    atol=1e-7,
+                    equal_nan=True,
+                )
+            else:
+                require(not row["angle_deg"], "Point without a defined angle retained one")
+
+
+def _shoulder(scene, folder, frame):
+    """Independently project ID 5 in the default public camera orbit."""
+    with np.load(folder / "capture.npz", allow_pickle=False) as data:
+        xyz = data["xyz_m"]
+        sample = xyz[frame]
+        center = sample[[11, 12]].mean(axis=0)
+        heights = xyz[:, [0, 7, 8, 9, 10, 99, 120], 2]
+        height = max(0.94, (np.nanmax(heights[heights < 2.6]) + 0.1) / 2)
+        center[2] = height
+        x, y, z = sample[5] - center
+    rect = scene.bounding_box()
+    w, h = round(rect["width"]), round(rect["height"])
+    yaw, pitch = 1.84, 0.16
+    depth = math.sin(yaw) * x - math.cos(yaw) * y
+    d = math.cos(pitch) * depth + math.sin(pitch) * z
+    factor = min((w - 46) / 2.24, (h - 56) / (height * 2 + 0.2)) * 5 / max(2.6, 5 - d)
+    return {
+        "x": w * 0.50 + (math.cos(yaw) * x + math.sin(yaw) * y) * factor,
+        "y": h * 0.52 + (math.sin(pitch) * depth - math.cos(pitch) * z) * factor,
+    }
+
+
+def studio(run):
+    from playwright.sync_api import expect, sync_playwright
+
+    from motioncapture.devices import VIRTUAL
+    from motioncapture.simulation import LED_PIXELS
+    from motioncapture.studio import OperatorServer, Station
+
+    folder = run.out / "sample"
+    if not (folder / "review.html").is_file():
+        raise Blocked("Requires this run's own demo result")
+    output = run.out / "studio"
+    output.mkdir()
+    errors, external, actions = [], [], []
+    with chdir(run.work), sync_playwright() as pw:
+        station = Station(run.work / "station", True)
+        shutil.copytree(folder, station.library.results / "demo")
+        station.library.refresh()
+        with OperatorServer(station) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            browser = pw.chromium.launch(headless=True)
+            try:
+                page = browser.new_page(
+                    viewport={"width": 1366, "height": 768}, locale="zh-CN", color_scheme="light"
+                )
+                page.set_default_timeout(10000)
+                page.on("pageerror", lambda exc: errors.append(str(exc)))
+
+                def record_request(r):
+                    if not r.url.startswith((server.origin + "/", "blob:", "data:")):
+                        external.append(r.url.partition(":")[0])
+
+                page.on("request", record_request)
+                page.goto(server.origin + "/#" + server.token)
+
+                def button(name):
+                    return page.get_by_role("button", name=name, exact=True)
+
+                def click(name):
+                    button(name).click()
+                    actions.append(name)
+
+                def shot(name):
+                    page.screenshot(path=output / (name + ".png"))
+                    (output / (name + ".aria.txt")).write_text(
+                        page.locator("body").aria_snapshot(), encoding="utf-8"
+                    )
+
+                expect(page.locator("#simulation")).to_be_visible()
+                for name, d in zip(NAMES, VIRTUAL):
+                    page.locator("#port-" + name).select_option(d.id)
+                click("连接预览")
+                expect(page.locator("#connected")).to_have_text("4/4 已连接")
+                expect(page.locator(".picture img:visible")).to_have_count(4)
+                handles = [v.source for v in station.rig.views.values()]
+                click("镜头标定")
+                expect(page.locator(".corners:visible")).to_have_count(4)
+                click("深色")
+                shot("equipment-dark")
+                click("浅色")
+                shot("equipment-light")
+                click("录制与解析")
+                page.locator("#mark").click()
+                page.locator(".picture").first.click(position={"x": 5, "y": 135})
+                for i, (x, y) in enumerate(LED_PIXELS):
+                    tile = page.locator(".picture").nth(i)
+                    box = tile.bounding_box()
+                    scale = min(box["width"] / 1920, box["height"] / 1080)
+                    tile.click(
+                        position={
+                            "x": box["width"] / 2 + (x - 960) * scale,
+                            "y": box["height"] / 2 + (y - 540) * scale,
+                        }
+                    )
+                    expect(page.locator("#mark")).to_contain_text(f"{i + 1}/4")
+                rois = station.rois.copy()
+                require(
+                    all(
+                        max(abs(u - a), abs(v - b)) <= 6
+                        for (u, v), (a, b) in zip(rois.values(), LED_PIXELS)
+                    ),
+                    "LED mapping lost the original image coordinates",
+                )
+                page.locator("#mark").click()
+                click("开始录制")
+                expect(button("停止录制")).to_be_visible()
+                click("深色")
+                shot("record-dark")
+                page.set_viewport_size({"width": 1920, "height": 1080})
+                click("浅色")
+                shot("record-light")
+                require(
+                    handles == [v.source for v in station.rig.views.values()],
+                    "Theme reopened a device",
+                )
+                require(rois == station.rois, "Theme or resize moved a marker")
+                click("停止录制")
+                expect(button("文件详情")).to_be_visible()
+                require(station.review["timing"] is None, "An unlit recording incorrectly passed")
+                click("设备与标定")
+                click("设备连接")
+                click("关闭预览")
+                click("回放与导出")
+                scene = page.locator("#mc-scene")
+                expect(scene).to_have_attribute("data-renderer", "blender-glb")
+                expect(scene).to_have_attribute("data-bones", "121")
+                page.get_by_role("slider", name="播放位置").fill("50")
+                scene.click(position=_shoulder(scene, folder, 50))
+                expect(button("左肩")).to_have_attribute("aria-pressed", "true")
+                angle = page.locator("#mc-value").inner_text()
+                click("深色")
+                shot("playback-dark")
+                click("浅色")
+                shot("playback-light")
+                page.get_by_placeholder("搜索关节").fill("左肩")
+                click("左肩")
+                require(
+                    angle == page.locator("#mc-value").inner_text(),
+                    "Picking and searching disagree",
+                )
+                for group, label in [
+                    ("头颈", "鼻"),
+                    ("头颈", "颈根参考点"),
+                    ("躯干", "骨盆中心"),
+                    ("上肢", "右腕"),
+                    ("下肢", "左膝"),
+                    ("手部", "右手食指指尖"),
+                    ("足部", "左足跟"),
+                ]:
+                    click(group)
+                    if group == "手部":
+                        page.locator("#mc-more").click()
+                    click(label)
+                    expect(page.locator("#mc-curve-label")).to_contain_text(label)
+                    expect(page.locator("#mc-frame")).to_have_text("第 51 / 100 帧")
+                click("导出数据")
+                with page.expect_download() as download:
+                    click("当前帧全部点位 CSV")
+                with download.value.path().open(encoding="utf-8-sig", newline="") as f:
+                    rows = list(csv.DictReader(f))
+                _check_csv(rows, folder, 50)
+                with page.expect_download() as archive:
+                    click("完整结果 ZIP")
+                with ZipFile(archive.value.path()) as bundle:
+                    require(
+                        set(bundle.namelist()) == {p.name for p in folder.iterdir() if p.is_file()},
+                        "Archive contents differ",
+                    )
+                    require(
+                        all(bundle.read(n) == (folder / n).read_bytes() for n in bundle.namelist()),
+                        "Archive data changed",
+                    )
+                require(not errors and not external, "Browser errors or external requests")
+                return {
+                    "actions": len(actions),
+                    "csv_points": len(rows),
+                    "bones": 121,
+                    "renderer": "blender-glb",
+                    "external": external,
+                }
+            finally:
+                browser.close()
+                server.shutdown()
+                thread.join()
+                dump(
+                    output / "actions.json",
+                    {"actions": actions, "page_errors": errors, "external": external},
+                )

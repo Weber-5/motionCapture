@@ -1,5 +1,6 @@
 """Package an offline, self-contained player for this capture. No video is embedded."""
 
+import base64
 import json
 from pathlib import Path
 
@@ -8,12 +9,36 @@ import numpy as np
 from .landmarks import ANGLES, MIDPOINTS, catalog
 
 UI = Path(__file__).parent / "viewer"
+SKELETON = UI / "skeleton.glb"
+PAYLOAD_OPEN = '<script id="mc-payload" type="application/json">'
 ANGLE_ORDER = [2, 3, 0, 1, 4, 5, 6, 7]  # Retain the original player knee/elbow order.
 
 
 def _numbers(array, scale=1):
-    values = np.rint(array * scale)
-    return np.where(np.isfinite(values), values, -999999).astype(int).ravel().tolist()
+    values = np.asarray(array) * scale
+    if scale == 1:
+        return np.where(np.isfinite(values), np.rint(values), -999999).astype(int).ravel().tolist()
+    return np.where(np.isfinite(values), values, -999999).round(10).ravel().tolist()
+
+
+def player_script():
+    return "\n".join(
+        (UI / file).read_text(encoding="utf-8")
+        for file in ("skeleton.js", "scene.js", "curve.js", "export.js", "player.js")
+    )
+
+
+def read_payload(path):
+    """Serve only recorded JSON. Never execute scripts or markup from a result directory."""
+    content = Path(path).read_bytes()
+    start = content.find(PAYLOAD_OPEN.encode())
+    if start < 0:
+        raise ValueError("无法读取回放数据，请重新导出。")
+    start += len(PAYLOAD_OPEN)
+    end = content.find(b"</script>", start)
+    if end < 0:
+        raise ValueError("回放数据不完整")
+    return content[start:end]
 
 
 def review_data(capture):
@@ -73,7 +98,7 @@ def write_review(
     }
     markup = (UI / "player.html").read_text(encoding="utf-8")
     css = (UI / "player.css").read_text(encoding="utf-8")
-    script = (UI / "player.js").read_text(encoding="utf-8")
+    script = player_script()
     with output.open("x", encoding="utf-8") as f:
         if not fragment:
             f.write(
@@ -82,12 +107,14 @@ def write_review(
                 '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
                 "connect-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'\">"
                 "<title>Motion Capture</title><style>html{color-scheme:light dark}"
-                "body{margin:0;padding:clamp(6px,3vw,48px);background:light-dark(#eff1f5,#101114)}"
-                "#mc-player{max-width:1180px;margin:auto}</style></head><body>"
+                "body{margin:0}</style></head><body>"
             )
         f.write(markup)
         f.write("<style>" + css + "</style>")
-        f.write('<script id="mc-payload" type="application/json">')
+        f.write('<script id="mc-glb" type="application/octet-stream">')
+        f.write(base64.b64encode(SKELETON.read_bytes()).decode("ascii"))
+        f.write("</script>")
+        f.write(PAYLOAD_OPEN)
         f.write(json.dumps(meta, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")[:-1])
         f.write(',"frames":[')
         for i, frame in enumerate(review_data(capture)):

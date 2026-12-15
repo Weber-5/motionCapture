@@ -3,11 +3,13 @@
 import json
 import os
 import secrets
+import shutil
 import threading
 import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from tempfile import TemporaryFile
 from time import perf_counter
 from urllib.parse import parse_qs, urlsplit
 
@@ -15,6 +17,7 @@ from .calibration import board_outline, board_svg
 from .devices import inventory, read_bindings, save_bindings
 from .layout import NAMES
 from .library import Library, fingerprint
+from .review import SKELETON, UI, player_script
 from .rig import Rig
 from .setup_rig import SetupRig
 from .sync import correct_frames, review_led, valid_pixel
@@ -28,6 +31,7 @@ STATIC = {
     "/studio.js": ("studio.js", "text/javascript; charset=utf-8"),
     "/timing.js": ("timing.js", "text/javascript; charset=utf-8"),
     "/analysis.js": ("analysis.js", "text/javascript; charset=utf-8"),
+    "/playback.js": ("playback.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -407,7 +411,9 @@ class Handler(BaseHTTPRequestHandler):
             return False
         if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
             return False
-        if self.command == "GET" and self.path in STATIC:
+        if self.command == "GET" and (
+            self.path in STATIC or self.path in ("/player.js", "/player.css")
+        ):
             return True
         token = self.server.token
         return token is not None and secrets.compare_digest(
@@ -415,16 +421,22 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def _send(self, content, mime="application/json; charset=utf-8", status=200, **headers):
-        data = (
-            content
-            if isinstance(content, bytes)
-            else json.dumps(
-                content, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-            ).encode("utf-8")
-        )
+        stream = hasattr(content, "read")
+        if stream:
+            length = content.tell()
+            content.seek(0)
+        else:
+            data = (
+                content
+                if isinstance(content, bytes)
+                else json.dumps(
+                    content, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+                ).encode("utf-8")
+            )
+            length = len(data)
         self.send_response(status)
         self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -438,7 +450,10 @@ class Handler(BaseHTTPRequestHandler):
         for key, value in headers.items():
             self.send_header(key, str(value))
         self.end_headers()
-        self.wfile.write(data)
+        if stream:
+            shutil.copyfileobj(content, self.wfile, length=256 * 1024)
+        else:
+            self.wfile.write(data)
 
     def _dispatch(self):
         # Consume a bounded payload before returning 403. On Windows closing a socket
@@ -456,6 +471,26 @@ class Handler(BaseHTTPRequestHandler):
         station = self.server.station
         path = urlsplit(self.path).path
         if self.command == "GET":
+            if path == "/player.js":
+                self._send(player_script().encode(), "text/javascript; charset=utf-8")
+                return
+            if path == "/player.css":
+                self._send((UI / "player.css").read_bytes(), "text/css; charset=utf-8")
+                return
+            if path == "/api/player-template":
+                self._send((UI / "player.html").read_bytes(), "text/plain; charset=utf-8")
+                return
+            if path == "/api/skeleton.glb":
+                self._send(SKELETON.read_bytes(), "model/gltf-binary")
+                return
+            if path.startswith("/api/result/"):
+                self._send(station.library.payload(path.removeprefix("/api/result/")))
+                return
+            if path.startswith("/api/bundle/"):
+                with TemporaryFile(dir=station.library.results) as archive:
+                    station.library.archive(path.removeprefix("/api/bundle/"), archive)
+                    self._send(archive, "application/zip")
+                return
             if path in STATIC:
                 file, mime = STATIC[path]
                 self._send((WEB / file).read_bytes(), mime)

@@ -40,6 +40,8 @@ def test_cam01_reference_independent_of_input_order_and_true_overlap():
     with pytest.raises(CheckFailed) as failure:
         synchronize({"cam02": [0.5, 3.2, 6.5], "cam01": [0.5, 3.0, 6.5]})
     assert failure.value.report["check_residual_ms"] == [0, 200]
+    with pytest.raises(ValueError, match="two seconds"):
+        synchronize({"cam02": [0.5, 1.1, 6.5], "cam01": [0.5, 1.1, 6.5]})
 
 
 def test_usb_encoded_edges_seek_and_manual_evidence(scratch):

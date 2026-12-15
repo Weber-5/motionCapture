@@ -1,15 +1,25 @@
 "use strict";
-const $ = id => document.getElementById(id);
-const all = selector => [...document.querySelectorAll(selector)];
+const $ = (id) => document.getElementById(id);
+const all = (selector) => [...document.querySelectorAll(selector)];
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
 const session = location.hash.slice(1);
-const slots = ["cam01","cam02","cam03","cam04"];
+const slots = ["cam01", "cam02", "cam03", "cam04"];
 const cameras = new Map();
-const labels = {exposure:"曝光",gain:"增益",white_balance:"白平衡"};
-let state, selected = slots[0], page = "equipment", theme, exited = false;
-let inventoryKey = "", controlKey = "", generation = 0, active = false, error = "";
-let step = "connect", profileKey = "", calibrationId = "";
-const squares = {intrinsics:"45",floor:"90"};
+const labels = { exposure: "曝光", gain: "增益", white_balance: "白平衡" };
+let state,
+  selected = slots[0],
+  page = "equipment",
+  theme,
+  exited = false;
+let inventoryKey = "",
+  controlKey = "",
+  generation = 0,
+  active = false,
+  error = "";
+let step = "connect",
+  profileKey = "",
+  calibrationId = "";
+const squares = { intrinsics: "45", floor: "90" };
 const make = (tag, text, className) => {
   const el = document.createElement(tag);
   if (text !== undefined) el.textContent = text;
@@ -18,11 +28,11 @@ const make = (tag, text, className) => {
 };
 
 async function request(path, body) {
-  const headers = {"X-Motion-Session":session};
-  const options = {headers, cache:"no-store"};
+  const headers = { "X-Motion-Session": session };
+  const options = { headers, cache: "no-store" };
   if (body) {
     headers["Content-Type"] = "application/json";
-    Object.assign(options, {method:"POST",body:JSON.stringify(body), keepalive:body.op==="leave"});
+    Object.assign(options, { method: "POST", body: JSON.stringify(body), keepalive: body.op === "leave" });
   }
   const response = await fetch("/api/" + path, options);
   if (!response.ok) throw Error((await response.json()).error || "操作失败");
@@ -39,13 +49,18 @@ function fail(exc) {
   if ($("controls").open) $("readback").textContent = error;
   if ($("timing").open) $("edit-error").textContent = error;
 }
-async function act(op, data = {}) {
-  if (active || exited) return false;
+let queue = Promise.resolve();
+function act(op, data = {}) {
+  queue = queue.then(() => sendAction(op, data));
+  return queue;
+}
+async function sendAction(op, data) {
+  if (exited) return false;
   active = true;
   ++generation;
   error = "";
   try {
-    const response = await request("action", {op,...data});
+    const response = await request("action", { op, ...data });
     render(await response.json());
     return true;
   } catch (exc) {
@@ -63,7 +78,9 @@ async function poll() {
       const response = await request("status");
       const info = await response.json();
       if (generation === before) render(info);
-    } catch (exc) { fail(exc); }
+    } catch (exc) {
+      fail(exc);
+    }
   }
   setTimeout(poll, 440);
 }
@@ -71,35 +88,42 @@ function applyTheme(choice) {
   theme = choice;
   const mode = choice === "system" ? (systemDark.matches ? "dark" : "light") : choice;
   document.documentElement.dataset.theme = mode;
-  for (const name of ["light","dark"]) $(name).setAttribute("aria-pressed",name===mode);
+  playerTheme(mode);
+  for (const name of ["light", "dark"]) $(name).setAttribute("aria-pressed", name === mode);
 }
-systemDark.addEventListener("change", () => {if (theme==="system") applyTheme(theme);});
-for (const name of ["light","dark","system"]) $(name).onclick = async () => {
-  applyTheme(name);
-  await act("theme", {value:name});
-};
+systemDark.addEventListener("change", () => {
+  if (theme === "system") applyTheme(theme);
+});
+for (const name of ["light", "dark", "system"])
+  $(name).onclick = async () => {
+    applyTheme(name);
+    await act("theme", { value: name });
+  };
 $("settings").onclick = () => $("config").showModal();
 $("quit").onclick = async () => {
   if (state.recording && !confirm("录制中退出将保留未完成的片段。确定退出？")) return;
   if (await act("exit")) {
     exited = true;
     $("config").close();
-    document.body.replaceChildren(make("p","设备已释放，可以关闭此页面。"));
+    document.body.replaceChildren(make("p", "设备已释放，可以关闭此页面。"));
   }
 };
-addEventListener("beforeunload", e => {
-  if (!exited && state?.recording) { e.preventDefault(); e.returnValue = ""; }
+addEventListener("beforeunload", (e) => {
+  if (!exited && state?.recording) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
 });
 addEventListener("pagehide", () => {
-  if (!exited && state && Object.keys(state.views).length) request("action",{op:"leave"}).catch(()=>{});
+  if (!exited && state && Object.keys(state.views).length) request("action", { op: "leave" }).catch(() => {});
 });
 
 function select(name) {
   selected = name;
-  for (const [key,tile] of cameras) {
-    tile.el.classList.toggle("selected", key===name);
-    tile.picture.setAttribute("aria-pressed", key===name);
-    tile.zoom.setAttribute("aria-label", (zoomed() && key===name ? "还原 " : "放大 ") + tile.label);
+  for (const [key, tile] of cameras) {
+    tile.el.classList.toggle("selected", key === name);
+    tile.picture.setAttribute("aria-pressed", key === name);
+    tile.zoom.setAttribute("aria-label", (zoomed() && key === name ? "还原 " : "放大 ") + tile.label);
   }
   showSelected();
 }
@@ -108,24 +132,31 @@ function setZoom(name) {
   $("grid").classList.toggle("zoomed");
   select(name);
 }
-document.addEventListener("keydown", e => {
+document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !document.querySelector("dialog[open]") && zoomed()) setZoom(selected);
 });
 function createTiles(slots) {
-  for (const {slot:name,label} of slots) {
+  for (const { slot: name, label } of slots) {
     const el = $("tile-template").content.firstElementChild.cloneNode(true);
-    const tile = {el,name,label,frames:0,previous:0,rate:0};
-    for (const part of ["picture","placeholder","zoom","adjust","fps"]) tile[part] = el.querySelector("."+part);
+    const tile = { el, name, label, frames: 0, previous: 0, rate: 0 };
+    for (const part of ["picture", "placeholder", "zoom", "adjust", "fps"])
+      tile[part] = el.querySelector("." + part);
     tile.image = el.querySelector("img");
     tile.polygon = el.querySelector("polygon");
     tile.corners = el.querySelector(".corners");
     el.querySelector("b").textContent = label;
-    tile.picture.setAttribute("aria-label", "选择 "+label);
-    tile.adjust.setAttribute("aria-label", label+" 参数");
-    tile.picture.onclick = e => {select(name); markLed(tile,e);};
+    tile.picture.setAttribute("aria-label", "选择 " + label);
+    tile.adjust.setAttribute("aria-label", label + " 参数");
+    tile.picture.onclick = (e) => {
+      select(name);
+      markLed(tile, e);
+    };
     tile.zoom.onclick = () => setZoom(name);
-    tile.adjust.onclick = () => {select(name); openControls();};
-    cameras.set(name,tile);
+    tile.adjust.onclick = () => {
+      select(name);
+      openControls();
+    };
+    cameras.set(name, tile);
     $("grid").append(el);
     preview(tile);
   }
@@ -133,31 +164,37 @@ function createTiles(slots) {
 }
 async function preview(tile) {
   if (exited) return;
-  const {name,image} = tile;
+  const { name, image } = tile;
   const live = state?.views[name];
   if (live?.live && !document.hidden && tile.el.offsetWidth) {
     const start = performance.now();
     try {
-      const detect = page==="equipment" && step!=="connect";
+      const detect = page === "equipment" && step !== "connect";
       const response = await request("preview/" + name + (detect ? "?board" : ""));
       if (response.status === 204) throw Error("预览暂无新帧");
       const blob = await response.blob();
       if (state.views[name]?.live && state.views[name].id === live.id) {
         const url = URL.createObjectURL(blob);
         image.src = url;
-        try { await image.decode(); } finally { URL.revokeObjectURL(url); }
+        try {
+          await image.decode();
+        } finally {
+          URL.revokeObjectURL(url);
+        }
         if (state.views[name]?.live) {
-          const board = detect && page==="equipment" && step!=="connect" ?
-            JSON.parse(response.headers.get("X-Board") || "null") : null;
-          tile.polygon.setAttribute("points", board ? board.outline.map(p=>p.join(",")).join(" ") : "");
+          const board =
+            detect && page === "equipment" && step !== "connect"
+              ? JSON.parse(response.headers.get("X-Board") || "null")
+              : null;
+          tile.polygon.setAttribute("points", board ? board.outline.map((p) => p.join(",")).join(" ") : "");
           tile.corners.hidden = !board;
-          if (board) tile.corners.textContent = board.corners+" 个角点";
+          if (board) tile.corners.textContent = board.corners + " 个角点";
           tile.placeholder.hidden = true;
           image.hidden = false;
           tile.frames++;
           const dt = performance.now() - tile.previous;
           if (dt > 1000) {
-            tile.rate = Math.round(tile.frames * 1000 / dt);
+            tile.rate = Math.round((tile.frames * 1000) / dt);
             tile.frames = 0;
             tile.previous = performance.now();
           }
@@ -168,21 +205,26 @@ async function preview(tile) {
       image.hidden = true;
       tile.placeholder.hidden = false;
     }
-    setTimeout(() => preview(tile),Math.max(5, 82 - (performance.now()-start)));
+    setTimeout(() => preview(tile), Math.max(5, 82 - (performance.now() - start)));
   } else {
     tile.previous = performance.now();
     tile.frames = tile.rate = 0;
-    setTimeout(() => preview(tile),200);
+    setTimeout(() => preview(tile), 200);
   }
 }
 function updateTile(tile, view) {
   const ok = view?.live;
   tile.el.classList.toggle("live", !!ok);
   tile.adjust.disabled = !ok || !!state.job;
-  tile.fps.textContent = ok ? "采集 "+view.fps.toFixed(1)+" · 预览 "+(tile.rate || "—")+" fps" :
-    view?.error ? "已中断" : view ? "连接中" : "未连接";
+  tile.fps.textContent = ok
+    ? "采集 " + view.fps.toFixed(1) + " · 预览 " + (tile.rate || "—") + " fps"
+    : view?.error
+      ? "已中断"
+      : view
+        ? "连接中"
+        : "未连接";
   if (!ok) {
-    tile.polygon.setAttribute("points","");
+    tile.polygon.setAttribute("points", "");
     tile.corners.hidden = true;
     tile.image.hidden = true;
     tile.image.removeAttribute("src");
@@ -198,11 +240,11 @@ function fillInventory(inventory) {
   for (const item of inventory.slots) {
     const label = make("label", item.label);
     const input = make("select");
-    input.id = "port-"+item.slot;
-    input.setAttribute("aria-label", item.label+" 设备");
-    input.add(new Option("未选择",""));
-    for (const d of inventory.devices) input.add(new Option(d.name+" · "+d.id.slice(-6), d.id));
-    if (item.id && !item.online) input.add(new Option("已断开 · "+item.id.slice(-6),item.id));
+    input.id = "port-" + item.slot;
+    input.setAttribute("aria-label", item.label + " 设备");
+    input.add(new Option("未选择", ""));
+    for (const d of inventory.devices) input.add(new Option(d.name + " · " + d.id.slice(-6), d.id));
+    if (item.id && !item.online) input.add(new Option("已断开 · " + item.id.slice(-6), item.id));
     input.value = item.id || "";
     input.onchange = () => select(item.slot);
     label.append(input);
@@ -211,14 +253,16 @@ function fillInventory(inventory) {
   $("planned").textContent = "计划型号　" + inventory.planned_model + " · OV2720";
 }
 function modeLabel(mode) {
-  return mode ? mode.format+" · "+mode.size.join(" × ")+" · "+mode.rate.join("/")+" fps" : "等待驱动回读";
+  return mode
+    ? mode.format + " · " + mode.size.join(" × ") + " · " + mode.rate.join("/") + " fps"
+    : "等待驱动回读";
 }
 function showSelected() {
   if (!state) return;
   const view = state.views[selected];
-  $("selected-label").textContent = cameras.get(selected).label + (view ? "　"+view.name : "");
+  $("selected-label").textContent = cameras.get(selected).label + (view ? "　" + view.name : "");
   $("selected-mode").textContent = view ? modeLabel(view.mode) : "连接后可核对实际模式与参数";
-  $("camera-settings").disabled = !view?.live;
+  $("camera-settings").disabled = !view?.live || !!state.job;
   showQuality();
 }
 $("rescan").onclick = () => act("rescan");
@@ -226,14 +270,14 @@ $("connect").onclick = () => {
   if (Object.keys(state.views).length) return act("disconnect");
   const bindings = {};
   for (const name of slots) {
-    const id = $("port-"+name).value;
+    const id = $("port-" + name).value;
     if (id) bindings[name] = id;
   }
   if (!Object.keys(bindings).length) return fail(Error("请选择至少一个机位，再连接预览。"));
   if (new Set(Object.values(bindings)).size !== Object.keys(bindings).length) {
     return fail(Error("同一台设备不能占用两个机位，请核对 USB 短编号。"));
   }
-  act("connect",{bindings});
+  act("connect", { bindings });
 };
 
 function openControls() {
@@ -242,164 +286,191 @@ function openControls() {
   showControls();
 }
 $("camera-settings").onclick = openControls;
-$("refresh").onclick = () => act("control",{slot:selected, key:"refresh"});
+$("refresh").onclick = () => act("control", { slot: selected, key: "refresh" });
 function showControls() {
   if (!$("controls").open) return;
   const view = state.views[selected];
   const locked = !view?.live || !!state.recording || view.pending;
-  const key = JSON.stringify([selected,view?.controls,locked,view?.warning,error]);
+  const key = JSON.stringify([selected, view?.controls, locked, view?.warning, error]);
   if (controlKey === key) return;
   controlKey = key;
-  $("control-title").textContent = cameras.get(selected).label+" · 摄像头设置";
-  $("control-state").textContent = !view?.live ? "未连接，请先检查设备。" : state.recording ?
-    "录制中，暂停参数调整。" : "使用设备原生单位。自动模式下参数未锁定。";
+  $("control-title").textContent = cameras.get(selected).label + " · 摄像头设置";
+  $("control-state").textContent = !view?.live
+    ? "未连接，请先检查设备。"
+    : state.recording
+      ? "录制中，暂停参数调整。"
+      : "使用设备原生单位。自动模式下参数未锁定。";
   $("readback").textContent = view?.pending ? "正在回读…" : view?.warning || error;
   $("refresh").disabled = locked;
-  $("native-modes").replaceChildren(...(view?.native || []).map(m => make("div",modeLabel(m))));
+  $("native-modes").replaceChildren(...(view?.native || []).map((m) => make("div", modeLabel(m))));
   $("control-fields").replaceChildren();
-  for (const [name,text] of Object.entries(labels)) {
+  for (const [name, text] of Object.entries(labels)) {
     const control = view?.controls[name];
     const section = make("section");
-    const headline = make("strong",text);
-    const read = make("span",!control ? "驱动不支持" :
-      "当前 "+control.value+" · "+(control.auto ? "自动，未锁定" : control.can_manual ? "手动" : "只读"));
-    const row = make("div",undefined,"row");
-    row.append(headline,read);
+    const headline = make("strong", text);
+    const read = make(
+      "span",
+      !control
+        ? "驱动不支持"
+        : "当前 " +
+            control.value +
+            " · " +
+            (control.auto ? "自动，未锁定" : control.can_manual ? "手动" : "只读"),
+    );
+    const row = make("div", undefined, "row");
+    row.append(headline, read);
     section.append(row);
     const value = make("input");
     value.type = "number";
-    value.setAttribute("aria-label",text+" 手动值");
+    value.setAttribute("aria-label", text + " 手动值");
     if (control) {
-      for (const key of ["min","max","step","value"]) value[key] = control[key];
-      section.append(make("p","范围 "+control.min+" 至 "+control.max+"，步长 "+control.step));
+      for (const key of ["min", "max", "step", "value"]) value[key] = control[key];
+      section.append(make("p", "范围 " + control.min + " 至 " + control.max + "，步长 " + control.step));
     }
-    const auto = make("button","自动"), manual = make("button","应用手动值");
-    manual.setAttribute("aria-label",text+" 应用手动值");
-    auto.setAttribute("aria-label",text+" 自动");
+    const auto = make("button", "自动"),
+      manual = make("button", "应用手动值");
+    manual.setAttribute("aria-label", text + " 应用手动值");
+    auto.setAttribute("aria-label", text + " 自动");
     auto.disabled = locked || !control?.can_auto;
     manual.disabled = value.disabled = locked || !control?.can_manual;
-    auto.onclick = () => act("control",{slot:selected,key:name,value:"auto"});
+    auto.onclick = () => act("control", { slot: selected, key: name, value: "auto" });
     manual.onclick = () => {
       if (value.value === "" || !value.reportValidity()) return;
-      act("control",{slot:selected,key:name,value:value.valueAsNumber});
+      act("control", { slot: selected, key: name, value: value.valueAsNumber });
     };
-    const edits = make("div",undefined,"row");
-    edits.append(value,manual,auto);
+    const edits = make("div", undefined, "row");
+    edits.append(value, manual, auto);
     section.append(edits);
     $("control-fields").append(section);
   }
 }
 function selectStep(next) {
   if (state.recording || state.job) return;
-  if (next==="floor" && !state.calibration.lens) {
+  if (next === "floor" && !state.calibration.lens) {
     $("paper").value = "A3";
     return fail(Error("请先用 A3 板完成镜头标定，或载入已保存的标定。"));
   }
   step = next;
-  if (next!=="connect") $("square").value = squares[next];
+  if (next !== "connect") $("square").value = squares[next];
   error = "";
   render(state);
-  if (state.simulated && next!=="connect") act("scene",{stage:next});
+  if (state.simulated && next !== "connect") act("scene", { stage: next });
 }
-for (const s of ["connect","intrinsics","floor"]) $("step-"+s).onclick = () => selectStep(s);
-$("paper").onchange = e => selectStep(e.target.value==="A3" ? "intrinsics" : "floor");
-$("square").oninput = e => {
+for (const s of ["connect", "intrinsics", "floor"]) $("step-" + s).onclick = () => selectStep(s);
+$("paper").onchange = (e) => selectStep(e.target.value === "A3" ? "intrinsics" : "floor");
+$("square").oninput = (e) => {
   squares[step] = e.target.value;
   calibrationPanel(state);
 };
 $("board-download").onclick = async () => {
   try {
     const paper = $("paper").value;
-    const response = await request("board/"+paper);
+    const response = await request("board/" + paper);
     const a = make("a");
     a.href = URL.createObjectURL(await response.blob());
-    a.download = "ChArUco-"+paper+"-"+(paper==="A3"?"45":"90")+"mm.svg";
+    a.download = "ChArUco-" + paper + "-" + (paper === "A3" ? "45" : "90") + "mm.svg";
     a.click();
-    setTimeout(()=>URL.revokeObjectURL(a.href),2000);
-  } catch (exc) { fail(exc); }
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (exc) {
+    fail(exc);
+  }
 };
 $("board-record").onclick = () => {
   if (state.recording) return act("stop");
   if (!$("square").reportValidity()) return;
-  act("start",{stage:step,square_mm:$("square").valueAsNumber,trial:step==="floor"?"地面标定":"镜头标定"});
+  act("start", {
+    stage: step,
+    square_mm: $("square").valueAsNumber,
+    trial: step === "floor" ? "地面标定" : "镜头标定",
+  });
 };
 $("save-rig").onclick = () => act("save-rig");
 $("use-rig").onclick = async () => {
-  if (!confirm("请逐一遮挡镜头核对机位。支架移动后须重拍地面，镜头或工作模式变化须重拍内参。确定载入？")) return;
-  if (await act("use-rig",{name:$("profiles").value})) selectStep("floor");
+  if (!confirm("请逐一遮挡镜头核对机位。支架移动后须重拍地面，镜头或工作模式变化须重拍内参。确定载入？"))
+    return;
+  if (await act("use-rig", { name: $("profiles").value })) selectStep("floor");
 };
 function showQuality() {
   if (!state?.calibration) return;
   const report = state.calibration.reports[selected];
   const rows = $("quality");
   rows.replaceChildren();
-  if (!report || step==="connect") return;
+  if (!report || step === "connect") return;
   const add = (name, value) => {
-    const row = make("div",undefined,"row");
-    row.append(make("span",name),make("strong",value));
+    const row = make("div", undefined, "row");
+    row.append(make("span", name), make("strong", value));
     rows.append(row);
   };
-  add("镜头 RMS",report.intrinsics_rms_px.toFixed(3)+" px");
-  if (step==="intrinsics") {
-    add("有效视图",report.views);
-    add("倾角跨度",report.tilt_span_deg+"°");
+  add("镜头 RMS", report.intrinsics_rms_px.toFixed(3) + " px");
+  if (step === "intrinsics") {
+    add("有效视图", report.views);
+    add("倾角跨度", report.tilt_span_deg + "°");
   } else if (report.floor_views) {
-    add("地面 RMS",report.floor_rms_px.toFixed(3)+" px");
-    add("水平 / 垂直视角",report.horizontal_deg+"° / "+report.vertical_deg+"°");
-    add("最小边缘余量",report.margin_px+" px");
-    add("有效视图 / 角点",report.floor_views+" / "+report.floor_corners);
-    rows.append(make("p","镜头中心 (m)　"+report.center_m.join("，")));
-    for (const msg of report.warnings) rows.append(make("p",msg,"warning"));
+    add("地面 RMS", report.floor_rms_px.toFixed(3) + " px");
+    add("水平 / 垂直视角", report.horizontal_deg + "° / " + report.vertical_deg + "°");
+    add("最小边缘余量", report.margin_px + " px");
+    add("有效视图 / 角点", report.floor_views + " / " + report.floor_corners);
+    rows.append(make("p", "镜头中心 (m)　" + report.center_m.join("，")));
+    for (const msg of report.warnings) rows.append(make("p", msg, "warning"));
   }
 }
 function calibrationPanel(info) {
-  const {calibration:cal,recording,job,ready} = info;
-  const pairing = step==="connect", floor = step==="floor", busy = !!recording || !!job;
+  const { calibration: cal, recording, job, ready } = info;
+  const pairing = step === "connect",
+    floor = step === "floor",
+    busy = !!recording || !!job;
   const activeRig = cal.active;
   if (activeRig && activeRig !== calibrationId) {
-    for (const s of ["intrinsics","floor"]) squares[s] = String(cal.squares[s]);
+    for (const s of ["intrinsics", "floor"]) squares[s] = String(cal.squares[s]);
     if (!pairing) $("square").value = squares[step];
   }
   calibrationId = activeRig;
   const key = JSON.stringify(cal.saved);
   if (profileKey !== key) {
-    $("profiles").replaceChildren(...cal.saved.map(name=>new Option(name,name)));
+    $("profiles").replaceChildren(...cal.saved.map((name) => new Option(name, name)));
     profileKey = key;
   }
   $("reuse").hidden = !cal.saved.length;
   $("use-rig").disabled = !ready || busy;
   $("calibrated").textContent = activeRig ? "已标定" : "未标定";
-  $("calibrated").classList.toggle("ok",!!activeRig);
-  $("step-intrinsics").classList.toggle("done",cal.lens);
-  $("step-floor").classList.toggle("done",!!activeRig);
-  for (const s of ["connect","intrinsics","floor"]) {
-    const b = $("step-"+s);
-    b.setAttribute("aria-current",s===step?"step":"false");
-    b.disabled = busy || (s==="intrinsics" && !ready) || (s==="floor" && (!ready || !cal.lens));
+  $("calibrated").classList.toggle("ok", !!activeRig);
+  $("step-intrinsics").classList.toggle("done", cal.lens);
+  $("step-floor").classList.toggle("done", !!activeRig);
+  for (const s of ["connect", "intrinsics", "floor"]) {
+    const b = $("step-" + s);
+    b.setAttribute("aria-current", s === step ? "step" : "false");
+    b.disabled = busy || (s === "intrinsics" && !ready) || (s === "floor" && (!ready || !cal.lens));
   }
   $("pairing").hidden = !pairing;
   $("calibration").hidden = pairing;
   if (pairing) return;
   $("paper").value = floor ? "A1" : "A3";
   $("paper").disabled = $("square").disabled = busy;
-  $("board-download").textContent = "下载 "+$("paper").value+" 打印图案 · 100% 原尺寸";
-  $("instruction").textContent = floor ?
-    "板上沿朝正前方，图案中心对准原点。四路同时拍摄静止地面板约 3 秒。" :
-    "固定相机，移动 A3 板依次覆盖各镜头的中心和四周。每路至少 12 个视图，倾角跨度 ≥ 15°。";
+  $("board-download").textContent = "下载 " + $("paper").value + " 打印图案 · 100% 原尺寸";
+  $("instruction").textContent = floor
+    ? "板上沿朝正前方，图案中心对准原点。四路同时拍摄静止地面板约 3 秒。"
+    : "固定相机，移动 A3 板依次覆盖各镜头的中心和四周。每路至少 12 个视图，倾角跨度 ≥ 15°。";
   const fitted = floor ? cal.floor : cal.lens;
   const changed = fitted && cal.squares[step] !== Number(squares[step]);
-  const warnings = Object.values(cal.reports).filter(r=>r.warnings?.length).length;
-  $("calibration-progress").textContent = job ? job.label+"…" :
-    recording ? "● 录制中　"+formatClock(info.elapsed) :
-    changed ? "格长已修改，请重新拍摄以更新计算。" :
-    !info.capacity.enough ? "空间不足，请释放磁盘空间。" : !fitted ? "等待拍摄" :
-    !floor ? "镜头标定通过，请选择地面标定。" :
-    (activeRig ? "已保存 · "+activeRig : "四路地面标定已完成，请检查后保存。") +
-    (warnings ? "　"+warnings+" 路有提示，请逐一核对。" : "");
-  $("board-record").textContent = recording ? "停止拍摄" : (fitted ? "重新拍摄" : "开始拍摄");
+  const warnings = Object.values(cal.reports).filter((r) => r.warnings?.length).length;
+  $("calibration-progress").textContent = job
+    ? job.label + "…"
+    : recording
+      ? "● 录制中　" + formatClock(info.elapsed)
+      : changed
+        ? "格长已修改，请重新拍摄以更新计算。"
+        : !info.capacity.enough
+          ? "空间不足，请释放磁盘空间。"
+          : !fitted
+            ? "等待拍摄"
+            : !floor
+              ? "镜头标定通过，请选择地面标定。"
+              : (activeRig ? "已保存 · " + activeRig : "四路地面标定已完成，请检查后保存。") +
+                (warnings ? "　" + warnings + " 路有提示，请逐一核对。" : "");
+  $("board-record").textContent = recording ? "停止拍摄" : fitted ? "重新拍摄" : "开始拍摄";
   $("board-record").disabled = !recording && (!ready || !!job || !info.capacity.enough);
-  $("board-record").classList.toggle("recording",!!recording);
-  $("board-record").classList.toggle("primary",!fitted);
+  $("board-record").classList.toggle("recording", !!recording);
+  $("board-record").classList.toggle("primary", !fitted);
   $("save-rig").hidden = !floor || !!activeRig;
   $("save-rig").disabled = !ready || !cal.floor || busy || changed;
 }
@@ -410,48 +481,65 @@ function go(target) {
   if (zoomed()) setZoom(selected);
   error = "";
   render(state);
-  if (state.simulated && !state.job) act("scene",{stage:page==="record"?"motion":step==="intrinsics"?"intrinsics":"floor"});
+  if (state.simulated && !state.job && page !== "playback")
+    act("scene", { stage: page === "record" ? "motion" : step === "intrinsics" ? "intrinsics" : "floor" });
 }
 for (const nav of all("nav button")) nav.onclick = () => go(nav.dataset.page);
 function formatClock(seconds) {
-  return [Math.floor(seconds/3600), Math.floor(seconds/60)%60, Math.floor(seconds)%60]
-    .map(n => String(n).padStart(2,"0")).join(":");
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, Math.floor(seconds) % 60]
+    .map((n) => String(n).padStart(2, "0"))
+    .join(":");
 }
 function recordPanel(info) {
-  const visible = page === "record", running = info.recording === "motion";
-  const {capacity,completed,job,ready} = info;
+  const visible = page === "record",
+    running = info.recording === "motion";
+  const { capacity, completed, job, ready } = info;
   const take = completed.motion;
   const verified = !!take && !running && !job;
   $("equipment").hidden = visible;
   $("device-info").hidden = visible;
-  for (const id of ["recorder","trial","storage","record-status","calibrated"]) $(id).hidden = !visible;
+  for (const id of ["recorder", "trial", "storage", "record-status", "calibrated"]) $(id).hidden = !visible;
   for (const nav of all("nav button")) {
-    nav.setAttribute("aria-pressed", nav.dataset.page===page);
-    nav.disabled = !!info.recording && nav.dataset.page!==page;
+    nav.setAttribute("aria-pressed", nav.dataset.page === page);
+    nav.disabled = !!info.recording && nav.dataset.page !== page;
   }
   $("trial").disabled = running || !!job;
-  $("storage").textContent = "可用 " + (capacity.free_bytes/1e9).toFixed(1) + " GB" +
+  $("storage").textContent =
+    "可用 " +
+    (capacity.free_bytes / 1e9).toFixed(1) +
+    " GB" +
     (capacity.remaining_s === null ? "" : " · 约 " + formatClock(capacity.remaining_s));
   $("storage").classList.toggle("low", !capacity.enough);
-  const modes = [...new Set(Object.values(info.views).filter(v=>v.live).map(v=>modeLabel(v.mode)))];
+  const modes = [
+    ...new Set(
+      Object.values(info.views)
+        .filter((v) => v.live)
+        .map((v) => modeLabel(v.mode)),
+    ),
+  ];
   $("record-mode").textContent = modes.join(" / ") || "等待相机回读";
   $("record").disabled = !running && (!ready || !capacity.enough || !!job);
-  $("record").classList.toggle("recording",running);
-  document.body.classList.toggle("recording",running);
+  $("record").classList.toggle("recording", running);
+  document.body.classList.toggle("recording", running);
   $("record").querySelector("b").textContent = running ? "停止录制" : "开始录制";
   $("cancel-take").hidden = !running;
   $("elapsed").textContent = formatClock(running ? info.elapsed : take?.streams.cam01.duration_s || 0);
   $("inspect").hidden = !verified;
-  $("record-help").textContent = running ?
-    "录制中 · "+info.current.trial+"　"+slots.map(n => info.views[n].recorded).join(" / ")+" 帧" :
-    job ? job.label+"…" : verified ? take.trial+" 已保存 · "+take.id+"　四路文件和时间戳校验通过" :
-    !capacity.enough ? "磁盘空间不足，请释放空间后重试。" :
-    !ready ? "请在设备与标定页连接四路摄像头，确认各路画面正常。" :
-    "统一控制启停，不代表曝光时间同步。";
+  $("record-help").textContent = running
+    ? "录制中 · " + info.current.trial + "　" + slots.map((n) => info.views[n].recorded).join(" / ") + " 帧"
+    : job
+      ? job.label + "…"
+      : verified
+        ? take.trial + " 已保存 · " + take.id + "　四路文件和时间戳校验通过"
+        : !capacity.enough
+          ? "磁盘空间不足，请释放空间后重试。"
+          : !ready
+            ? "请在设备与标定页连接四路摄像头，确认各路画面正常。"
+            : "统一控制启停，不代表曝光时间同步。";
 }
 $("record").onclick = async () => {
   if (state.recording) await act("stop");
-  else await act("start",{stage:"motion",trial:$("trial").value});
+  else await act("start", { stage: "motion", trial: $("trial").value });
 };
 $("cancel-take").onclick = () => {
   if (confirm("取消将保留未完成片段，不能用于解析。确定取消？")) act("cancel-recording");
@@ -459,12 +547,25 @@ $("cancel-take").onclick = () => {
 $("inspect").onclick = () => {
   const take = state.completed.motion;
   const list = $("stream-list");
-  list.replaceChildren(make("p",take.trial+" · "+take.id));
+  list.replaceChildren(make("p", take.trial + " · " + take.id));
   for (const name of slots) {
     const s = take.streams[name];
-    list.append(make("strong",cameras.get(name).label+"　"+s.frames+" 帧 · "+s.fps+" fps"),
-      make("p",modeLabel(take.modes[name])+"，时长 "+s.duration_s.toFixed(3)+" s，最长间隔 "+
-      s.max_gap_ms+" ms，异常间隔 "+s.gaps+" 次，估计缺失 "+s.estimated_missing+" 帧。"));
+    list.append(
+      make("strong", cameras.get(name).label + "　" + s.frames + " 帧 · " + s.fps + " fps"),
+      make(
+        "p",
+        modeLabel(take.modes[name]) +
+          "，时长 " +
+          s.duration_s.toFixed(3) +
+          " s，最长间隔 " +
+          s.max_gap_ms +
+          " ms，异常间隔 " +
+          s.gaps +
+          " 次，估计缺失 " +
+          s.estimated_missing +
+          " 帧。",
+      ),
+    );
   }
   $("files").showModal();
 };
@@ -472,25 +573,29 @@ function render(info) {
   state = info;
   if (!theme) applyTheme(info.theme);
   $("simulation").hidden = !info.simulated;
-  const {inventory, views} = info;
+  const { inventory, views } = info;
   if (!cameras.size) createTiles(inventory.slots);
   fillInventory(inventory);
-  const live = Object.values(views).filter(view => view.live);
+  const live = Object.values(views).filter((view) => view.live);
   const bound = Object.keys(views).length > 0;
   $("connected").textContent = live.length + "/4 已连接";
-  $("connected").classList.toggle("live",live.length===4);
-  $("device-info").textContent = "实际识别　"+([...new Set(inventory.devices.map(d => d.name))].join("、") || "未发现设备，请检查 USB 和相机权限") +
-    "　·　计划 "+inventory.planned_model;
-  $("step-connect").classList.toggle("done",info.ready);
+  $("connected").classList.toggle("live", live.length === 4);
+  $("device-info").textContent =
+    "实际识别　" +
+    ([...new Set(inventory.devices.map((d) => d.name))].join("、") || "未发现设备，请检查 USB 和相机权限") +
+    "　·　计划 " +
+    inventory.planned_model;
+  $("step-connect").classList.toggle("done", info.ready);
   $("connect").textContent = bound ? "关闭预览" : "连接预览";
   $("connect").disabled = !!info.recording || !!info.job;
   $("rescan").hidden = bound;
   $("rescan").disabled = !!info.job;
-  $("pair-help").textContent = bound ? "依次遮挡 01 至 04，确认端口与画面一致。" :
-    "按 USB 短编号选择设备。可先连接一路，遮挡镜头核对机位。";
-  for (const [name,tile] of cameras) {
-    $("port-"+name).disabled = bound;
-    updateTile(tile,views[name]);
+  $("pair-help").textContent = bound
+    ? "依次遮挡 01 至 04，确认端口与画面一致。"
+    : "按 USB 短编号选择设备。可先连接一路，遮挡镜头核对机位。";
+  for (const [name, tile] of cameras) {
+    $("port-" + name).disabled = bound;
+    updateTile(tile, views[name]);
   }
   showSelected();
   showControls();
@@ -498,6 +603,7 @@ function render(info) {
   recordPanel(info);
   timingPanel(info);
   analysisPanel(info);
+  playbackPanel(info);
   showNotice();
 }
-document.addEventListener("DOMContentLoaded",poll);
+document.addEventListener("DOMContentLoaded", poll);

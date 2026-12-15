@@ -1,161 +1,244 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MotionCapture · 本地动捕</title>
-  <link rel="stylesheet" href="/studio.css">
-  <link rel="icon" href="data:,">
-  <script defer src="/studio.js"></script>
-  <script defer src="/timing.js"></script>
-  <script defer src="/analysis.js"></script>
-</head>
-<body>
-  <header class="top">
-    <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" />
-      <path d="M7 20h5l6-9 5 5 6-2M18 12l-4 10-6 6M14 21l8 2 3 6"/><circle cx="21" cy="7" r="2.3"/></svg>
-      MotionCapture <small id="simulation" hidden>模拟</small></div>
-    <nav aria-label="工作区" class="segmented">
-      <button data-page="equipment" aria-pressed="true">设备与标定</button>
-      <button data-page="record" aria-pressed="false">录制与解析</button>
-    </nav>
-    <div class="tools">
-      <div class="segmented" aria-label="外观">
-        <button id="light" aria-label="浅色" title="浅色"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg></button>
-        <button id="dark" aria-label="深色" title="深色"><svg viewBox="0 0 24 24"><path d="M21 14a9.5 9.5 0 0 1-11-11A9.4 9.4 0 1 0 21 14Z"/></svg></button>
-      </div>
-      <button id="settings" aria-label="设置" title="设置"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M20 10l2-2-3-4-3 1-2-3h-4L9 5 5 4 2 8l2 2v4l-2 2 3 4 4-1 1 3h4l2-3 3 1 3-4-2-2Z"/></svg></button>
-    </div>
-  </header>
-  <div id="notice" role="alert" hidden></div>
-  <section class="strip" id="strip">
-    <input type="text" id="trial" maxlength="50" aria-label="试次" value="动作 01" hidden>
-    <button id="history" hidden>历史试次</button>
-    <strong id="connected">正在检查设备…</strong>
-    <span id="device-info"></span>
-    <span id="calibrated" hidden>未标定</span>
-    <button id="mark" aria-pressed="false" hidden>标记 LED</button>
-    <button id="pulse" hidden>模拟闪灯</button>
-    <span id="storage" hidden></span>
-  </section>
-  <main id="workspace">
-    <div id="grid" aria-label="相机预览"></div>
-    <aside id="equipment">
-      <div class="steps">
-        <button id="step-connect" aria-label="设备连接" aria-current="step">设备连接</button>
-        <button id="step-intrinsics" aria-label="镜头标定">镜头标定</button>
-        <button id="step-floor" aria-label="地面标定">地面标定</button>
-      </div>
-      <section id="pairing">
-        <p id="pair-help">按 USB 短编号选择设备。可先连接一路，遮挡镜头核对机位。</p>
-        <div id="ports"></div>
-        <button id="rescan">重新扫描</button>
-        <button id="connect" class="primary wide">连接预览</button>
-        <div id="reuse" hidden>
-          <select id="profiles" aria-label="已保存标定"></select>
-          <button id="use-rig">载入标定</button>
-        </div>
-      </section>
-      <section id="calibration" hidden>
-        <label class="row">标定板<select id="paper"><option>A3</option><option>A1</option></select></label>
-        <label class="row">实测格长 (mm)<input id="square" required type="number" min="0.01" step="any" value="45"></label>
-        <button id="board-download">下载打印图案</button>
-        <p id="instruction"></p>
-        <div id="calibration-progress" role="status"></div>
-        <button id="board-record" class="wide primary">开始拍摄</button>
-        <button id="save-rig" class="wide primary" hidden>保存标定</button>
-        <div id="quality"></div>
-      </section>
-      <section id="selected-info">
-        <h2 id="selected-label">01 左前</h2>
-        <p id="selected-mode"></p>
-        <button id="camera-settings" class="wide">摄像头设置</button>
-      </section>
-    </aside>
-  </main>
-  <section id="record-status" hidden>
-    <span id="record-help" role="status"></span>
-    <button id="inspect" hidden>文件详情</button>
-    <button id="review-sync" hidden>对时复核</button>
-    <button id="solve" class="primary" hidden>开始解析</button>
-    <button id="cancel-solve" hidden>取消解析</button>
-    <button id="summary" hidden>解析详情</button>
-  </section>
-  <footer id="recorder" hidden>
-    <span id="record-mode"></span>
-    <button id="record" disabled><i></i><b>开始录制</b></button>
-    <div id="clock"><button id="cancel-take" hidden>取消录制</button><time id="elapsed">00:00:00</time></div>
-  </footer>
-  <dialog id="files">
-    <form method="dialog" class="dialog-title"><h2>逐路校验</h2><button aria-label="关闭文件详情">×</button></form>
-    <div id="stream-list"></div>
-  </dialog>
-  <dialog id="timing">
-    <form method="dialog" class="dialog-title"><h2>对时复核</h2><button aria-label="关闭对时">×</button></form>
-    <div id="sync-summary"></div>
-    <p>首尾两次事件拟合时钟，中间事件用于独立复核。30 fps 每帧约 33.3 ms，闪灯只能提供帧级对齐。</p>
-    <button id="edit-events">逐帧指定事件</button>
-    <section id="editor" hidden>
-      <p>在四路分别选择同一事件的首个可见帧。首尾至少相隔 2 秒。若标记中间事件，四路均须指定。保留自动检测记录。</p>
-      <div class="row">
-        <select id="still-camera" aria-label="复核机位"></select>
-        <button id="still-prev" aria-label="复核上一帧">上一帧</button>
-        <span id="still-time"></span>
-        <button id="still-next" aria-label="复核下一帧">下一帧</button>
-      </div>
-      <img id="still" alt="当前原片帧">
-      <input id="still-index" type="range" aria-label="原片帧" min="0" value="0">
-      <div class="row" id="event-actions">
-        <button data-event="first">标首帧</button><button data-event="middle">标中间帧</button><button data-event="last">标尾帧</button>
-        <button id="clear-event">清除此机位</button><button id="apply-events" class="primary">应用修正</button>
-      </div>
-      <div id="event-list"></div><p role="alert" id="edit-error"></p>
-    </section>
-  </dialog>
-  <dialog id="config">
-    <form method="dialog" class="dialog-title"><h2>设置</h2><button aria-label="关闭设置">×</button></form>
-    <p id="planned"></p>
-    <p>固定 1920 × 1080 MJPEG，30 fps 档，纯视频。请现场核对相机及端口。</p>
-    <label class="row">离线推理后端<select id="provider"><option value="cuda">CUDA · 优先</option><option value="cpu">CPU</option></select></label>
-    <label class="row">额外 35 个 SynthPose 标志点<input type="checkbox" id="anatomy"></label>
-    <label class="row">镜像增强（增加耗时）<input type="checkbox" id="flip"></label>
-    <button id="demo" class="wide primary">解析已缓存的公开样例</button>
-    <p>使用本机已校验的 Pose2Sim 样例。模型或视频缺失时可运行 <code>python -m motioncapture fetch --demo --anatomy</code>。</p>
-    <button id="system">外观跟随系统</button>
-    <button id="quit">退出并释放设备</button>
-  </dialog>
-  <dialog id="library">
-    <form method="dialog" class="dialog-title"><h2>历史试次</h2><button aria-label="关闭历史试次">×</button></form>
-    <p>仅列出本机当前模式下已完成的动作录像。载入时复核原片、对应标定和对时记录，不要求重新连接相机。</p>
-    <div id="take-list"></div>
-  </dialog>
-  <dialog id="metrics">
-    <form method="dialog" class="dialog-title"><h2>解析详情</h2><button aria-label="关闭解析详情">×</button></form>
-    <div id="numbers"></div>
-    <button id="open-output">打开结果目录</button>
-  </dialog>
-  <dialog id="controls">
-    <form method="dialog" class="dialog-title"><h2 id="control-title">摄像头设置</h2><button aria-label="关闭摄像头设置">×</button></form>
-    <p id="control-state"></p>
-    <div id="control-fields"></div>
-    <div class="row"><button id="refresh">重新读取</button><span id="readback" role="status"></span></div>
-    <details><summary>驱动报告的模式</summary><div id="native-modes"></div></details>
-  </dialog>
-  <template id="tile-template">
-    <div class="tile">
-      <button class="picture"><img alt="" hidden><span class="placeholder"></span>
-        <svg aria-hidden="true" class="overlay" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet">
-          <polygon points=""/>
-          <g class="led-cross" visibility="hidden">
-            <circle r="37"/><path d="M-54 0H-22M22 0H54M0-54V-22M0 22V54"/>
-          </g>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MotionCapture · 本地动捕</title>
+    <link rel="stylesheet" href="/studio.css" />
+    <link rel="icon" href="data:," />
+    <script defer src="/studio.js"></script>
+    <script defer src="/timing.js"></script>
+    <script defer src="/analysis.js"></script>
+    <script defer src="/player.js"></script>
+    <script defer src="/playback.js"></script>
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <svg viewBox="0 0 36 36" aria-hidden="true">
+          <rect width="36" height="36" rx="10" />
+          <path d="M7 20h5l6-9 5 5 6-2M18 12l-4 10-6 6M14 21l8 2 3 6" />
+          <circle cx="21" cy="7" r="2.3" />
         </svg>
-      </button>
-      <span class="corners" hidden></span>
-      <span class="badge"><b></b><i></i><span class="fps"></span></span>
-      <button class="zoom"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/></svg></button>
-      <button class="adjust">参数</button>
-    </div>
-  </template>
-</body>
+        MotionCapture <small id="simulation" hidden>模拟</small>
+      </div>
+      <nav aria-label="工作区" class="segmented">
+        <button data-page="equipment" aria-pressed="true">设备与标定</button>
+        <button data-page="record" aria-pressed="false">录制与解析</button>
+        <button data-page="playback" aria-pressed="false">回放与导出</button>
+      </nav>
+      <div class="tools">
+        <div class="segmented" aria-label="外观">
+          <button id="light" aria-label="浅色" title="浅色">
+            <svg viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2" />
+            </svg>
+          </button>
+          <button id="dark" aria-label="深色" title="深色">
+            <svg viewBox="0 0 24 24"><path d="M21 14a9.5 9.5 0 0 1-11-11A9.4 9.4 0 1 0 21 14Z" /></svg>
+          </button>
+        </div>
+        <button id="settings" aria-label="设置" title="设置">
+          <svg viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M20 10l2-2-3-4-3 1-2-3h-4L9 5 5 4 2 8l2 2v4l-2 2 3 4 4-1 1 3h4l2-3 3 1 3-4-2-2Z" />
+          </svg>
+        </button>
+      </div>
+    </header>
+    <div id="notice" role="alert" hidden></div>
+    <section class="strip" id="strip">
+      <input type="text" id="trial" maxlength="50" aria-label="试次" value="动作 01" hidden />
+      <button id="history" hidden>历史试次</button>
+      <strong id="connected">正在检查设备…</strong>
+      <span id="device-info"></span>
+      <span id="calibrated" hidden>未标定</span>
+      <button id="mark" aria-pressed="false" hidden>标记 LED</button>
+      <button id="pulse" hidden>模拟闪灯</button>
+      <span id="storage" hidden></span>
+    </section>
+    <main id="workspace">
+      <div id="grid" aria-label="相机预览"></div>
+      <aside id="equipment">
+        <div class="steps">
+          <button id="step-connect" aria-label="设备连接" aria-current="step">设备连接</button>
+          <button id="step-intrinsics" aria-label="镜头标定">镜头标定</button>
+          <button id="step-floor" aria-label="地面标定">地面标定</button>
+        </div>
+        <section id="pairing">
+          <p id="pair-help">按 USB 短编号选择设备。可先连接一路，遮挡镜头核对机位。</p>
+          <div id="ports"></div>
+          <button id="rescan">重新扫描</button>
+          <button id="connect" class="primary wide">连接预览</button>
+          <div id="reuse" hidden>
+            <select id="profiles" aria-label="已保存标定"></select>
+            <button id="use-rig">载入标定</button>
+          </div>
+        </section>
+        <section id="calibration" hidden>
+          <label class="row"
+            >标定板<select id="paper">
+              <option>A3</option>
+              <option>A1</option>
+            </select></label
+          >
+          <label class="row"
+            >实测格长 (mm)<input id="square" required type="number" min="0.01" step="any" value="45"
+          /></label>
+          <button id="board-download">下载打印图案</button>
+          <p id="instruction"></p>
+          <div id="calibration-progress" role="status"></div>
+          <button id="board-record" class="wide primary">开始拍摄</button>
+          <button id="save-rig" class="wide primary" hidden>保存标定</button>
+          <div id="quality"></div>
+        </section>
+        <section id="selected-info">
+          <h2 id="selected-label">01 左前</h2>
+          <p id="selected-mode"></p>
+          <button id="camera-settings" class="wide">摄像头设置</button>
+        </section>
+      </aside>
+    </main>
+    <section id="record-status" hidden>
+      <span id="record-help" role="status"></span>
+      <button id="inspect" hidden>文件详情</button>
+      <button id="review-sync" hidden>对时复核</button>
+      <button id="solve" class="primary" hidden>开始解析</button>
+      <button id="cancel-solve" hidden>取消解析</button>
+      <button id="summary" hidden>解析详情</button>
+      <button id="view-result" class="primary" hidden>查看回放</button>
+    </section>
+    <footer id="recorder" hidden>
+      <span id="record-mode"></span>
+      <button id="record" disabled><i></i><b>开始录制</b></button>
+      <div id="clock">
+        <button id="cancel-take" hidden>取消录制</button><time id="elapsed">00:00:00</time>
+      </div>
+    </footer>
+    <section id="playback" hidden>
+      <div id="playback-blank">
+        <svg viewBox="0 0 48 48" aria-hidden="true">
+          <circle cx="24" cy="24" r="21" />
+          <path d="M19 15l14 9-14 9Z" />
+        </svg>
+        <h2 id="playback-message">还没有可回放的试次</h2>
+        <p id="playback-note">完成一次解析，或使用本地缓存的四视角公开样例。</p>
+        <div class="row">
+          <button id="to-record">前往录制</button>
+          <button id="play-demo" class="primary">解析公开样例</button>
+        </div>
+      </div>
+      <div id="viewer" hidden></div>
+    </section>
+    <dialog id="files">
+      <form method="dialog" class="dialog-title">
+        <h2>逐路校验</h2>
+        <button aria-label="关闭文件详情">×</button>
+      </form>
+      <div id="stream-list"></div>
+    </dialog>
+    <dialog id="timing">
+      <form method="dialog" class="dialog-title">
+        <h2>对时复核</h2>
+        <button aria-label="关闭对时">×</button>
+      </form>
+      <div id="sync-summary"></div>
+      <p>首尾两次事件拟合时钟，中间事件用于独立复核。30 fps 每帧约 33.3 ms，闪灯只能提供帧级对齐。</p>
+      <button id="edit-events">逐帧指定事件</button>
+      <section id="editor" hidden>
+        <p>
+          在四路分别选择同一事件的首个可见帧。首尾至少相隔 2
+          秒。若标记中间事件，四路均须指定。保留自动检测记录。
+        </p>
+        <div class="row">
+          <select id="still-camera" aria-label="复核机位"></select>
+          <button id="still-prev" aria-label="复核上一帧">上一帧</button>
+          <span id="still-time"></span>
+          <button id="still-next" aria-label="复核下一帧">下一帧</button>
+        </div>
+        <img id="still" alt="当前原片帧" />
+        <input id="still-index" type="range" aria-label="原片帧" min="0" value="0" />
+        <div class="row" id="event-actions">
+          <button data-event="first">标首帧</button><button data-event="middle">标中间帧</button
+          ><button data-event="last">标尾帧</button> <button id="clear-event">清除此机位</button
+          ><button id="apply-events" class="primary">应用修正</button>
+        </div>
+        <div id="event-list"></div>
+        <p role="alert" id="edit-error"></p>
+      </section>
+    </dialog>
+    <dialog id="config">
+      <form method="dialog" class="dialog-title">
+        <h2>设置</h2>
+        <button aria-label="关闭设置">×</button>
+      </form>
+      <p id="planned"></p>
+      <p>固定 1920 × 1080 MJPEG，30 fps 档，纯视频。请现场核对相机及端口。</p>
+      <label class="row"
+        >离线推理后端<select id="provider">
+          <option value="cuda">CUDA · 优先</option>
+          <option value="cpu">CPU</option>
+        </select></label
+      >
+      <label class="row">额外 35 个 SynthPose 标志点<input type="checkbox" id="anatomy" /></label>
+      <label class="row">镜像增强（增加耗时）<input type="checkbox" id="flip" /></label>
+      <button id="demo" class="wide primary">解析已缓存的公开样例</button>
+      <p>
+        使用本机已校验的 Pose2Sim 样例。模型或视频缺失时可运行
+        <code>python -m motioncapture fetch --demo --anatomy</code>。
+      </p>
+      <button id="system">外观跟随系统</button>
+      <button id="quit">退出并释放设备</button>
+    </dialog>
+    <dialog id="library">
+      <form method="dialog" class="dialog-title">
+        <h2>历史试次</h2>
+        <button aria-label="关闭历史试次">×</button>
+      </form>
+      <p>仅列出本机当前模式下已完成的动作录像。载入时复核原片、对应标定和对时记录，不要求重新连接相机。</p>
+      <div id="take-list"></div>
+    </dialog>
+    <dialog id="metrics">
+      <form method="dialog" class="dialog-title">
+        <h2>解析详情</h2>
+        <button aria-label="关闭解析详情">×</button>
+      </form>
+      <div id="numbers"></div>
+      <button id="open-output">打开结果目录</button>
+    </dialog>
+    <dialog id="controls">
+      <form method="dialog" class="dialog-title">
+        <h2 id="control-title">摄像头设置</h2>
+        <button aria-label="关闭摄像头设置">×</button>
+      </form>
+      <p id="control-state"></p>
+      <div id="control-fields"></div>
+      <div class="row"><button id="refresh">重新读取</button><span id="readback" role="status"></span></div>
+      <details>
+        <summary>驱动报告的模式</summary>
+        <div id="native-modes"></div>
+      </details>
+    </dialog>
+    <template id="tile-template">
+      <div class="tile">
+        <button class="picture">
+          <img alt="" hidden /><span class="placeholder"></span>
+          <svg aria-hidden="true" class="overlay" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet">
+            <polygon points="" />
+            <g class="led-cross" visibility="hidden">
+              <circle r="37" />
+              <path d="M-54 0H-22M22 0H54M0-54V-22M0 22V54" />
+            </g>
+          </svg>
+        </button>
+        <span class="corners" hidden></span>
+        <span class="badge"><b></b><i></i><span class="fps"></span></span>
+        <button class="zoom">
+          <svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5" /></svg>
+        </button>
+        <button class="adjust">参数</button>
+      </div>
+    </template>
+  </body>
 </html>

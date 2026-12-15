@@ -94,8 +94,8 @@ def synchronize(events, *, fps=30):
     if not np.isfinite(values).all() or (values < 0).any() or (np.diff(values, axis=1) <= 0).any():
         raise ValueError("Flash times must be finite and increase")
     spans = values[:, -1] - values[:, 0]
-    if spans.min() < 2.0 - 1e-8:
-        raise ValueError("Separate the first and last LED flashes by at least two seconds")
+    if np.min(np.diff(values, axis=1)) < 2.0 - 1e-8:
+        raise ValueError("Separate LED flashes by at least two seconds")
     clocks = event_clocks(values[:, [0, -1]])
     if np.any(np.abs(spans - spans[0]) > 2 / fps + spans[0] * 0.005):
         raise ValueError("LED intervals disagree across cameras. 请核对漏闪和首尾选择。")

@@ -3,8 +3,10 @@
 import json
 from hashlib import sha256
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from .recording import MANIFEST, load_clip
+from .review import read_payload
 from .sync import correct_frames, review_led
 from .workflow import METRICS
 
@@ -77,3 +79,38 @@ class Library:
         if folder.parent != self.results.resolve() or not folder.is_dir():
             raise ValueError("结果目录已移动，请重新打开应用")
         return folder
+
+    def payload(self, name):
+        folder = self.output(name)
+        path = folder / "review.html"
+        if path.resolve().parent != folder:
+            raise ValueError("无效回放文件")
+        return read_payload(path)
+
+    def archive(self, name, destination):
+        """Export only defined deliverables. A stray image or original take stays private."""
+        folder = self.output(name)
+        files = [
+            "angles.csv",
+            "landmarks.csv",
+            "derived.csv",
+            "capture.npz",
+            "points.json",
+            METRICS,
+            "review.html",
+        ]
+        meta = json.loads((folder / METRICS).read_text(encoding="utf-8"))
+        if meta.get("anatomy"):
+            files.append("markers.csv")
+        if meta["source"] != "Pose2Sim":
+            files.append("timing.json")
+        with ZipFile(destination, "w", compression=ZIP_DEFLATED, compresslevel=2) as bundle:
+            for filename in files:
+                source = folder / filename
+                if not source.is_file() or source.resolve().parent != folder:
+                    raise ValueError(f"结果文件 {filename} 不可用，请重新解析。")
+                bundle.write(
+                    source,
+                    filename,
+                    compress_type=ZIP_STORED if filename.endswith(".npz") else ZIP_DEFLATED,
+                )
