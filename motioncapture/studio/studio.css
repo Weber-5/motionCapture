@@ -74,6 +74,25 @@ aside section { border-top: 1px solid var(--line); padding: 1rem 0 }
 .steps [aria-current="step"] { font-weight: 700 }
 .steps [aria-current="step"]::before { background: var(--blue); border-color: var(--blue); box-shadow: inset 0 0 0 3px var(--panel) }
 .steps .done::before { content: "✓"; background: var(--good); color: var(--panel); border-color: var(--good) }
+.steps .done { box-shadow: none }
+.steps .done::before { box-shadow: none }
+.steps button:not(:last-child)::after { content: ""; position: absolute; left: .98rem; height: 1.35rem; top: calc(50% + .7rem); width: 1px; background: var(--line) }
+.steps button.done:not(:last-child)::after { background: var(--good) }
+.picture .overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+.overlay polygon { stroke: #06ffca; stroke-width: 2.25px; vector-effect: non-scaling-stroke; stroke-linejoin: round }
+.corners { position: absolute; left: .65rem; bottom: .65rem; font-size: .86rem; background: #102529c9; color: white; border-radius: .5em; padding: .35rem .65rem; pointer-events: none }
+#paper, #square { width: 47% }
+#calibration .row:first-child { margin-top: 0 }
+#reuse { margin-top: .85rem; display: flex; gap: .45rem; font-size: .9rem }
+#reuse select { flex: 1; width: 40% }
+#quality { font-size: .95rem; font-variant-numeric: tabular-nums }
+#quality p, #calibration-progress { color: var(--accent); margin: .5em 0 }
+#quality .warning { color: var(--warn) }
+#quality .row:first-child { margin-top: 1em }
+#calibration-progress { font-size: .9rem; overflow-wrap: anywhere }
+#board-download { font-size: .88rem; color: var(--accent); padding: .25em 0; background: none; border: 0 }
+#board-record.recording { background: #df2736; color: white }
+#calibrated.ok { color: var(--good) }
 #ports label, .row { justify-content: space-between; gap: .6rem; margin-block: .65rem; display: flex; align-items: center }
 #ports select { width: 71%; padding: .5em .4em; font-size: .9rem; text-overflow: ellipsis }
 #rescan { background: transparent; color: var(--accent); padding: .2em .1em; border: none; font-size: .9rem }

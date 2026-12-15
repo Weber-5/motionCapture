@@ -202,10 +202,34 @@ class Rig:
 
     def preview(self, name):
         data, _ = self.latest(name)
+        return self.preview_image(name, data)
+
+    @staticmethod
+    def preview_image(name, data):
         image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_REDUCED_COLOR_2)
         if image is None or image.shape[1::-1] != (960, 540):
             raise ValueError(f"Cannot decode 960x540 preview from {name}")
         return cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 78])[1].tobytes()
+
+    def identity(self):
+        with self.lock:
+            state = self.status()
+            if not state["ready"]:
+                raise ValueError("请连接四路相机并等待画面就绪")
+            return {
+                "devices": {name: v["id"] for name, v in state["views"].items()},
+                "modes": {name: v["mode"] for name, v in state["views"].items()},
+                "simulated": self.simulate,
+            }
+
+    def scene(self, stage):
+        """Preview the virtual target before starting an actual simulated capture."""
+        with self.lock:
+            if not self.simulate or self.clip:
+                return
+            for v in self.views.values():
+                v.source.stage = stage
+                v.source.start_time = time.perf_counter()
 
     def status(self):
         with self.lock:

@@ -8,6 +8,8 @@ const cameras = new Map();
 const labels = {exposure:"曝光",gain:"增益",white_balance:"白平衡"};
 let state, selected = slots[0], page = "equipment", theme, exited = false;
 let inventoryKey = "", controlKey = "", generation = 0, active = false, error = "";
+let step = "connect", profileKey = "", calibrationId = "";
+const squares = {intrinsics:"45",floor:"90"};
 const make = (tag, text, className) => {
   const el = document.createElement(tag);
   if (text !== undefined) el.textContent = text;
@@ -114,6 +116,8 @@ function createTiles(slots) {
     const tile = {el,name,label,frames:0,previous:0,rate:0};
     for (const part of ["picture","placeholder","zoom","adjust","fps"]) tile[part] = el.querySelector("."+part);
     tile.image = el.querySelector("img");
+    tile.polygon = el.querySelector("polygon");
+    tile.corners = el.querySelector(".corners");
     el.querySelector("b").textContent = label;
     tile.picture.setAttribute("aria-label", "选择 "+label);
     tile.adjust.setAttribute("aria-label", label+" 参数");
@@ -133,7 +137,8 @@ async function preview(tile) {
   if (live?.live && !document.hidden && tile.el.offsetWidth) {
     const start = performance.now();
     try {
-      const response = await request("preview/" + name);
+      const detect = page==="equipment" && step!=="connect";
+      const response = await request("preview/" + name + (detect ? "?board" : ""));
       if (response.status === 204) throw Error("预览暂无新帧");
       const blob = await response.blob();
       if (state.views[name]?.live && state.views[name].id === live.id) {
@@ -141,6 +146,11 @@ async function preview(tile) {
         image.src = url;
         try { await image.decode(); } finally { URL.revokeObjectURL(url); }
         if (state.views[name]?.live) {
+          const board = detect && page==="equipment" && step!=="connect" ?
+            JSON.parse(response.headers.get("X-Board") || "null") : null;
+          tile.polygon.setAttribute("points", board ? board.outline.map(p=>p.join(",")).join(" ") : "");
+          tile.corners.hidden = !board;
+          if (board) tile.corners.textContent = board.corners+" 个角点";
           tile.placeholder.hidden = true;
           image.hidden = false;
           tile.frames++;
@@ -171,6 +181,8 @@ function updateTile(tile, view) {
   tile.fps.textContent = ok ? "采集 "+view.fps.toFixed(1)+" · 预览 "+(tile.rate || "—")+" fps" :
     view?.error ? "已中断" : view ? "连接中" : "未连接";
   if (!ok) {
+    tile.polygon.setAttribute("points","");
+    tile.corners.hidden = true;
     tile.image.hidden = true;
     tile.image.removeAttribute("src");
     tile.placeholder.hidden = false;
@@ -206,6 +218,7 @@ function showSelected() {
   $("selected-label").textContent = cameras.get(selected).label + (view ? "　"+view.name : "");
   $("selected-mode").textContent = view ? modeLabel(view.mode) : "连接后可核对实际模式与参数";
   $("camera-settings").disabled = !view?.live;
+  showQuality();
 }
 $("rescan").onclick = () => act("rescan");
 $("connect").onclick = () => {
@@ -275,12 +288,127 @@ function showControls() {
     $("control-fields").append(section);
   }
 }
+function selectStep(next) {
+  if (state.recording || state.job) return;
+  if (next==="floor" && !state.calibration.lens) {
+    $("paper").value = "A3";
+    return fail(Error("请先用 A3 板完成镜头标定，或载入已保存的标定。"));
+  }
+  step = next;
+  if (next!=="connect") $("square").value = squares[next];
+  error = "";
+  render(state);
+  if (state.simulated && next!=="connect") act("scene",{stage:next});
+}
+for (const s of ["connect","intrinsics","floor"]) $("step-"+s).onclick = () => selectStep(s);
+$("paper").onchange = e => selectStep(e.target.value==="A3" ? "intrinsics" : "floor");
+$("square").oninput = e => {
+  squares[step] = e.target.value;
+  calibrationPanel(state);
+};
+$("board-download").onclick = async () => {
+  try {
+    const paper = $("paper").value;
+    const response = await request("board/"+paper);
+    const a = make("a");
+    a.href = URL.createObjectURL(await response.blob());
+    a.download = "ChArUco-"+paper+"-"+(paper==="A3"?"45":"90")+"mm.svg";
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+  } catch (exc) { fail(exc); }
+};
+$("board-record").onclick = () => {
+  if (state.recording) return act("stop");
+  if (!$("square").reportValidity()) return;
+  act("start",{stage:step,square_mm:$("square").valueAsNumber,trial:step==="floor"?"地面标定":"镜头标定"});
+};
+$("save-rig").onclick = () => act("save-rig");
+$("use-rig").onclick = async () => {
+  if (!confirm("请逐一遮挡镜头核对机位。支架移动后须重拍地面，镜头或工作模式变化须重拍内参。确定载入？")) return;
+  if (await act("use-rig",{name:$("profiles").value})) selectStep("floor");
+};
+function showQuality() {
+  if (!state?.calibration) return;
+  const report = state.calibration.reports[selected];
+  const rows = $("quality");
+  rows.replaceChildren();
+  if (!report || step==="connect") return;
+  const add = (name, value) => {
+    const row = make("div",undefined,"row");
+    row.append(make("span",name),make("strong",value));
+    rows.append(row);
+  };
+  add("镜头 RMS",report.intrinsics_rms_px.toFixed(3)+" px");
+  if (step==="intrinsics") {
+    add("有效视图",report.views);
+    add("倾角跨度",report.tilt_span_deg+"°");
+  } else if (report.floor_views) {
+    add("地面 RMS",report.floor_rms_px.toFixed(3)+" px");
+    add("水平 / 垂直视角",report.horizontal_deg+"° / "+report.vertical_deg+"°");
+    add("最小边缘余量",report.margin_px+" px");
+    add("有效视图 / 角点",report.floor_views+" / "+report.floor_corners);
+    rows.append(make("p","镜头中心 (m)　"+report.center_m.join("，")));
+    for (const msg of report.warnings) rows.append(make("p",msg,"warning"));
+  }
+}
+function calibrationPanel(info) {
+  const {calibration:cal,recording,job,ready} = info;
+  const pairing = step==="connect", floor = step==="floor", busy = !!recording || !!job;
+  const activeRig = cal.active;
+  if (activeRig && activeRig !== calibrationId) {
+    for (const s of ["intrinsics","floor"]) squares[s] = String(cal.squares[s]);
+    if (!pairing) $("square").value = squares[step];
+  }
+  calibrationId = activeRig;
+  const key = JSON.stringify(cal.saved);
+  if (profileKey !== key) {
+    $("profiles").replaceChildren(...cal.saved.map(name=>new Option(name,name)));
+    profileKey = key;
+  }
+  $("reuse").hidden = !cal.saved.length;
+  $("use-rig").disabled = !ready || busy;
+  $("calibrated").textContent = activeRig ? "已标定" : "未标定";
+  $("calibrated").classList.toggle("ok",!!activeRig);
+  $("step-intrinsics").classList.toggle("done",cal.lens);
+  $("step-floor").classList.toggle("done",!!activeRig);
+  for (const s of ["connect","intrinsics","floor"]) {
+    const b = $("step-"+s);
+    b.setAttribute("aria-current",s===step?"step":"false");
+    b.disabled = busy || (s==="intrinsics" && !ready) || (s==="floor" && (!ready || !cal.lens));
+  }
+  $("pairing").hidden = !pairing;
+  $("calibration").hidden = pairing;
+  if (pairing) return;
+  $("paper").value = floor ? "A1" : "A3";
+  $("paper").disabled = $("square").disabled = busy;
+  $("board-download").textContent = "下载 "+$("paper").value+" 打印图案 · 100% 原尺寸";
+  $("instruction").textContent = floor ?
+    "板上沿朝正前方，图案中心对准原点。四路同时拍摄静止地面板约 3 秒。" :
+    "固定相机，移动 A3 板依次覆盖各镜头的中心和四周。每路至少 12 个视图，倾角跨度 ≥ 15°。";
+  const fitted = floor ? cal.floor : cal.lens;
+  const changed = fitted && cal.squares[step] !== Number(squares[step]);
+  const warnings = Object.values(cal.reports).filter(r=>r.warnings?.length).length;
+  $("calibration-progress").textContent = job ? job.label+"…" :
+    recording ? "● 录制中　"+formatClock(info.elapsed) :
+    changed ? "格长已修改，请重新拍摄以更新计算。" :
+    !info.capacity.enough ? "空间不足，请释放磁盘空间。" : !fitted ? "等待拍摄" :
+    !floor ? "镜头标定通过，请选择地面标定。" :
+    (activeRig ? "已保存 · "+activeRig : "四路地面标定已完成，请检查后保存。") +
+    (warnings ? "　"+warnings+" 路有提示，请逐一核对。" : "");
+  $("board-record").textContent = recording ? "停止拍摄" : (fitted ? "重新拍摄" : "开始拍摄");
+  $("board-record").disabled = !recording && (!ready || !!job || !info.capacity.enough);
+  $("board-record").classList.toggle("recording",!!recording);
+  $("board-record").classList.toggle("primary",!fitted);
+  $("save-rig").hidden = !floor || !!activeRig;
+  $("save-rig").disabled = !ready || !cal.floor || busy || changed;
+}
 function go(target) {
   if (state?.recording) return;
   page = target;
   if (zoomed()) setZoom(selected);
   error = "";
   render(state);
+  if (state.simulated && !state.job) act("scene",{stage:page==="record"?"motion":step==="intrinsics"?"intrinsics":"floor"});
 }
 for (const nav of all("nav button")) nav.onclick = () => go(nav.dataset.page);
 function formatClock(seconds) {
@@ -363,6 +491,7 @@ function render(info) {
   }
   showSelected();
   showControls();
+  calibrationPanel(info);
   recordPanel(info);
   showNotice();
 }

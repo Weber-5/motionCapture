@@ -1,7 +1,7 @@
-"""ChArUco calibration for fixed phone cameras with one shared floor board."""
+"""Per-lens ChArUco calibration with one shared, measured floor board."""
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from itertools import pairwise
 from pathlib import Path
 
@@ -9,6 +9,8 @@ import cv2
 import numpy as np
 
 from .geometry import Camera
+from .layout import FPS, MODEL, NAMES, SIZE, plan
+from .recording import INCOMPLETE, MANIFEST, load_clip
 from .video import frames
 
 SQUARE = 0.045
@@ -16,6 +18,44 @@ MARKER = 0.032
 COLS, ROWS = 8, 6
 DICTIONARY = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_5X5_100)
 BOARD = cv2.aruco.CharucoBoard((COLS, ROWS), SQUARE, MARKER, DICTIONARY)
+
+
+def inspect_usb_camera(camera):
+    """Compare the measured view with the plan without moving the calibrated camera."""
+    if camera.size != SIZE or camera.name not in NAMES:
+        raise ValueError("Expected a landscape 1920x1080 camera in cam01 to cam04")
+    slot = plan()["cameras"][NAMES.index(camera.name)]
+    expected = np.asarray(slot["center_m"])
+    center = camera.center
+    if np.any(center * expected <= 0):
+        raise ValueError(
+            f"{camera.name}: wrong camera slot or floor orientation. Verify +Y and ports."
+        )
+    w, h = SIZE
+    pixels = [[0, h / 2], [w, h / 2], [w / 2, 0], [w / 2, h]]
+    rays = np.column_stack((camera.normalized(pixels), np.ones(4)))
+    rays /= np.linalg.norm(rays, axis=1, keepdims=True)
+    angles = np.degrees(np.arccos(np.clip((rays[::2] * rays[1::2]).sum(axis=1), -1, 1)))
+    # A central standing volume plus hands raised at the centre. No volume is assumed off-centre.
+    a = np.arange(32) * np.pi / 16
+    ring = np.column_stack((0.35 * np.sin(a), 0.35 * np.cos(a), np.zeros(len(a))))
+    probes = np.vstack([ring, ring + [0, 0, 2.0], [0, 0, 2.25]])
+    if np.any(probes @ camera.R[2] + camera.t[2] <= 0):
+        raise ValueError(f"{camera.name}: camera faces away from the capture area")
+    uv = camera.project(probes)
+    margin = float(np.minimum(uv, np.array(SIZE) - 1 - uv).min())
+    warnings = []
+    if margin < 20:
+        warnings.append("画面边缘余量不足，请检查头脚、抬手和活动范围")
+    if np.linalg.norm(center - expected) > 0.35:
+        warnings.append("实测机位与布置相差超过 35 cm，请检查镜头、外参板方向和打印比例")
+    return {
+        "horizontal_deg": round(float(angles[0]), 2),
+        "vertical_deg": round(float(angles[1]), 2),
+        "center_m": center.round(4).tolist(),
+        "margin_px": round(margin, 1),
+        "warnings": warnings,
+    }
 
 
 def board_svg(*, floor=False):
@@ -39,25 +79,82 @@ def board_svg(*, floor=False):
     )
 
 
-def _board_views(path, *, stride, limit):
-    detector = cv2.aruco.CharucoDetector(BOARD)
+def _detectors(lens):
+    def make_detector(scale):
+        options = cv2.aruco.CharucoParameters()
+        if lens is not None:
+            K, distortion = lens
+            options.cameraMatrix = np.diag([scale, scale, 1]) @ K
+            options.cameraMatrix[:2, 2] += (scale - 1) * 0.5
+            options.distCoeffs = distortion
+            options.minMarkers = 1
+        return cv2.aruco.CharucoDetector(BOARD, options)
+
+    return make_detector(1), make_detector(2) if lens is not None else None
+
+
+def _detect(gray, detectors):
+    detector, fallback = detectors
+    corners, ids, _, _ = detector.detectBoard(gray)
+    if fallback is not None and (ids is None or len(ids) < 10):
+        # Distant tags can fall below the native detector's pixel threshold.
+        large = cv2.resize(gray, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        corners, ids, _, _ = fallback.detectBoard(large)
+        if corners is not None:
+            corners = (corners + 0.5) * 0.5 - 0.5
+    if ids is None or len(ids) < 10 or BOARD.checkCharucoCornersCollinear(ids):
+        return None
+    return BOARD.getChessboardCorners()[ids.ravel()], corners.reshape(-1, 2)
+
+
+def board_outline(jpeg, lens=None):
+    """Preview-only overlay, returned separately in full-resolution sensor coordinates."""
+    gray = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        return None
+    detected = _detect(gray, _detectors(lens))
+    if detected is None:
+        return None
+    obj, uv = detected
+    h, _ = cv2.findHomography(obj[:, :2], uv)
+    if h is None:
+        return None
+    bounds = np.float32([[[0, 0], [COLS, 0], [COLS, ROWS], [0, ROWS]]]) * SQUARE
+    points = cv2.perspectiveTransform(bounds, h)[0]
+    if not np.isfinite(points).all():
+        return None
+    return {"corners": len(obj), "outline": np.round(points, 1).tolist()}
+
+
+def _board_views(path, *, stride, limit, lens=None, varied=False):
+    detectors = _detectors(lens)
     views = []
     size = None
-    for index, (_, image) in enumerate(frames(path)):
-        if index % stride:
-            continue
+    for _, image in frames(path, stride=stride):
         if size and size != image.shape[1::-1]:
             raise ValueError(f"Resolution changed in {path}")
         size = image.shape[1::-1]
-        corners, ids, _, _ = detector.detectBoard(image)
-        if ids is None or len(ids) < 10 or BOARD.checkCharucoCornersCollinear(ids):
+        found = _detect(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), detectors)
+        if found is None:
             continue
-        points = BOARD.getChessboardCorners()[ids.ravel()]
-        views.append((points, corners.reshape(-1, 2)))
-        if len(views) >= limit:
-            break
+        if varied and views:
+            # Repeated frames from holding a board still must not inflate pose count
+            # or dominate the fit. Compare only corresponding board corner IDs.
+            previous = dict(zip(map(tuple, views[-1][0]), views[-1][1]))
+            changes = [
+                np.linalg.norm(uv - previous[tuple(obj)])
+                for obj, uv in zip(*found)
+                if tuple(obj) in previous
+            ]
+            if len(changes) >= 8 and np.median(changes) < 3:
+                continue
+        views.append(found)
     if not views:
-        raise ValueError(f"No usable ChArUco views in {path}")
+        raise ValueError(
+            f"{path.parent.name}: No usable ChArUco views in {path.name}. 请检查板面、清晰度和遮挡后重拍。"
+        )
+    if limit and len(views) > limit:
+        views = [views[i] for i in np.linspace(0, len(views) - 1, limit, dtype=int)]
     return size, views
 
 
@@ -96,22 +193,57 @@ def recording(folder, stem):
     return files[0]
 
 
-def calibrate(folder: Path, floor_square_mm):
-    """Use a varied board sweep for intrinsics and a stationary floor board for extrinsics."""
-    size, views = _board_views(recording(folder, "intrinsics"), stride=12, limit=60)
+@dataclass
+class Lens:
+    size: tuple
+    K: np.ndarray
+    distortion: np.ndarray
+    report: dict
+
+    @property
+    def parameters(self):
+        return self.K, self.distortion
+
+
+def fit_lens(folder, *, usb=False, square_mm=45):
+    """Use the measured A3 pattern scale and limit the fit to a spread of sample times."""
+    if not 0 < square_mm < np.inf:
+        raise ValueError("请填入实测 A3 格长（mm）")
+    source = folder / "intrinsics.mkv" if usb else recording(folder, "intrinsics")
+    size, views = _board_views(source, stride=6 if usb else 12, limit=40 if usb else 60, varied=usb)
+    if usb and size != SIZE:
+        raise ValueError(f"{folder.name}: USB intrinsics require 1920x1080")
     if len(views) < 12:
-        raise ValueError(f"{folder.name}: fewer than 12 usable board views, record another sweep")
+        raise ValueError(
+            f"{folder.name}: 仅 {len(views)} 个有效视图，至少需要 12 个，请重拍镜头标定"
+        )
     objects, pixels = zip(*views)
+    scaled = [np.float32(item * (square_mm / (1000 * SQUARE))) for item in objects]
     rms, K, d, rotations, _ = cv2.calibrateCamera(
-        objects, pixels, size, None, None, flags=cv2.CALIB_FIX_K3
+        scaled, pixels, size, None, None, flags=cv2.CALIB_FIX_K3 | cv2.CALIB_USE_LU
     )
     normals = np.array([cv2.Rodrigues(v)[0][:, 2] for v in rotations])
-    if np.min(normals @ normals.T) > np.cos(np.radians(15)):
-        raise ValueError(f"{folder.name}: vary the board tilt more during the sweep")
-    floor_size, floor = _board_views(recording(folder, "floor"), stride=3, limit=20)
-    if floor_size != size:
+    tilt = float(np.degrees(np.arccos(np.clip(np.min(normals @ normals.T), -1, 1))))
+    if not np.isfinite(tilt) or tilt < 15:
+        raise ValueError(f"{folder.name}: 标定板倾角跨度 {tilt:.1f}°，请改变倾角至少 15° 后重拍")
+    if not np.isfinite(rms) or not np.isfinite(K).all() or not np.isfinite(d).all():
+        raise ValueError(f"{folder.name}: 内参拟合失败，请重拍中心、四周和不同倾角")
+    return Lens(
+        size,
+        K,
+        d.ravel(),
+        {"intrinsics_rms_px": rms, "views": len(views), "tilt_span_deg": round(tilt, 2)},
+    )
+
+
+def fit_floor(folder, lens, floor_square_mm, *, usb=False):
+    source = folder / "floor.mkv" if usb else recording(folder, "floor")
+    size, floor = _board_views(source, stride=3, limit=None, lens=lens.parameters)
+    if size != lens.size:
         raise ValueError(f"{folder.name}: calibration video sizes differ")
-    # Average repeated observations of corresponding corners without mixing their IDs.
+    if usb and len(floor) < 4:
+        raise ValueError(f"{folder.name}: 地面板有效视图不足 4 个，请静置拍摄约 3 秒")
+    # Each board coordinate is a unique lookup of the detected ChArUco corner ID.
     groups = {}
     for obj, image in floor:
         for point, uv in zip(obj, image):
@@ -119,24 +251,50 @@ def calibrate(folder: Path, floor_square_mm):
     if any(
         np.max(np.linalg.norm(uv - np.median(uv, axis=0), axis=1)) > 3 for uv in groups.values()
     ):
-        raise ValueError(f"{folder.name}: unstable floor corners. Keep the camera and board still")
+        raise ValueError(f"{folder.name}: 地面角点偏移超过 3 px，请固定相机和地面板后重拍")
+    if usb:
+        groups = {k: v for k, v in groups.items() if len(v) >= 3}
+        if len(groups) < 10:
+            raise ValueError(f"{folder.name}: 至少 10 个地面角点须各出现 3 次，请重拍")
     points = np.array(list(groups))
+    if np.linalg.matrix_rank(points[:, :2] - points[0, :2]) < 2:
+        raise ValueError(f"{folder.name}: 地面角点共线，请重拍")
     pixels = np.array([np.median(uv, axis=0) for uv in groups.values()])
-    floor_rms, camera = floor_pose(folder.name, size, K, d, points, pixels, floor_square_mm)
-    return camera, {"intrinsics_rms_px": rms, "floor_rms_px": floor_rms, "views": len(views)}
+    rms, camera = floor_pose(folder.name, size, *lens.parameters, points, pixels, floor_square_mm)
+    report = {
+        **lens.report,
+        "floor_rms_px": rms,
+        "floor_views": len(floor),
+        "floor_corners": len(groups),
+    }
+    if usb:
+        report.update(inspect_usb_camera(camera))
+    return camera, report
 
 
-def save_rig(path, cameras):
+def calibrate(folder: Path, floor_square_mm, *, floor_folder=None, usb=False):
+    lens = fit_lens(folder, usb=usb)
+    return fit_floor(floor_folder or folder, lens, floor_square_mm, usb=usb)
+
+
+def save_rig(path, cameras, *, usb=None):
     if len(cameras) < 2:
         raise ValueError("At least two cameras required")
     records = [asdict(cam) for cam in cameras]
     payload = {"schema": 1, "units": "m", "axes": "Z-up", "cameras": records}
+    if usb is not None:
+        payload["usb"] = usb
+    text = json.dumps(payload, default=lambda value: value.tolist(), indent=2, allow_nan=False)
     with path.open("x", encoding="utf-8") as f:
-        json.dump(payload, f, default=lambda value: value.tolist(), indent=2, allow_nan=False)
+        f.write(text)
 
 
 def load_rig(path):
     data = json.loads(path.read_text(encoding="utf-8"))
+    return _cameras(data)
+
+
+def _cameras(data):
     if data.get("schema") != 1 or data.get("units") != "m" or data.get("axes") != "Z-up":
         raise ValueError("Expected a Z-up metric calibration, version 1")
     cameras = [Camera(**item) for item in data["cameras"]]
@@ -146,3 +304,126 @@ def load_rig(path):
         if cam.name in (".", "..") or any(c in cam.name for c in "/\\:"):
             raise ValueError("Camera names must be folder names")
     return cameras
+
+
+def require_same_rig(usb, info):
+    """Only the actual negotiated modes and port identities define a compatible recording."""
+    if (
+        not usb
+        or info["devices"] != usb.get("devices")
+        or info["simulated"] is not usb.get("simulated")
+        or usb.get("fps") != FPS
+        or usb.get("modes") != info["modes"]
+    ):
+        raise ValueError(
+            "Camera bindings or modes changed. 请检查端口、模拟模式和工作格式并重新标定。"
+        )
+
+
+def load_usb_rig(path, info=None):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    usb = data.get("usb")
+    if not usb:
+        raise ValueError("Use a measured USB calibration for this recording")
+    if info is not None:
+        require_same_rig(usb, info)
+    cameras = _cameras(data)
+    if tuple(c.name for c in cameras) != NAMES or any(c.size != SIZE for c in cameras):
+        raise ValueError("USB rig requires ordered cam01 to cam04 at 1920x1080")
+    reports = usb.get("reports", {})
+    if set(reports) != set(NAMES):
+        raise ValueError("USB calibration lacks per-camera quality reports")
+    for cam in cameras:
+        report = reports[cam.name]
+        if not (
+            report.get("views", 0) >= 12
+            and report.get("tilt_span_deg", 0) >= 15
+            and report.get("floor_views", 0) >= 4
+            and report.get("floor_corners", 0) >= 10
+            and all(0 <= report.get(k, -1) < np.inf for k in ("intrinsics_rms_px", "floor_rms_px"))
+        ):
+            raise ValueError(f"{cam.name}: incomplete calibration quality checks")
+        measured = inspect_usb_camera(cam)
+        if not np.allclose(measured["center_m"], report["center_m"], atol=0.0002):
+            raise ValueError(f"{cam.name}: rig and measured camera centre disagree")
+    return cameras, usb
+
+
+def load_motion_rig(path, root):
+    path, root = Path(path), Path(root)
+    if not (root / MANIFEST).is_file():
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            "usb" in data
+            or (root / INCOMPLETE).exists()
+            or any(root.glob("*/motion.timestamps.csv"))
+        ):
+            raise ValueError("USB recording incomplete or missing its capture manifest")
+        return _cameras(data), None
+    info = load_clip(root, "motion")
+    cameras, _ = load_usb_rig(path, info)
+    return cameras, info
+
+
+@dataclass
+class LensSet:
+    lenses: dict
+    metadata: dict
+
+
+def fit_usb_lenses(root, square_mm=45):
+    info = load_clip(root, "intrinsics")
+    lenses = {}
+    for name in NAMES:
+        try:
+            lenses[name] = fit_lens(root / name, usb=True, square_mm=square_mm)
+        except cv2.error as exc:
+            raise ValueError(f"{name}: 镜头标定未收敛，请检查清晰度和倾角并重拍") from exc
+    metadata = {k: info[k] for k in ("devices", "modes", "fps", "simulated")}
+    metadata.update(model=MODEL, lens_square_mm=square_mm)
+    return LensSet(lenses, metadata)
+
+
+def reuse_lenses(cameras, usb):
+    lenses = {
+        c.name: Lens(
+            c.size,
+            c.K,
+            c.distortion,
+            {k: usb["reports"][c.name][k] for k in ("views", "tilt_span_deg", "intrinsics_rms_px")},
+        )
+        for c in cameras
+    }
+    return LensSet(
+        lenses,
+        {k: usb[k] for k in ("devices", "modes", "fps", "simulated", "model", "lens_square_mm")},
+    )
+
+
+def fit_usb_floor(lenses, floor, square_mm):
+    info = load_clip(floor, "floor")
+    require_same_rig(lenses.metadata, info)
+    cameras, scores = [], {}
+    for name in NAMES:
+        try:
+            camera, scores[name] = fit_floor(floor / name, lenses.lenses[name], square_mm, usb=True)
+        except cv2.error as exc:
+            raise ValueError(f"{name}: 地面标定失败，请重新拍摄静止标定板") from exc
+        cameras.append(camera)
+    return cameras, {
+        **lenses.metadata,
+        "floor_square_mm": square_mm,
+        "reports": scores,
+        "coordinates": "X_camera = R X_world + t; origin = board centre; +X right, +Y top, +Z up",
+    }
+
+
+def calibrate_usb(lens, floor, path, square_mm, *, lens_square_mm=45):
+    """Bind each measured camera to the same Windows video endpoint throughout a session."""
+    if path.exists():
+        raise FileExistsError(path)
+    lenses = fit_usb_lenses(lens, lens_square_mm)
+    cameras, usb = fit_usb_floor(lenses, floor, square_mm)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    save_rig(path, cameras, usb=usb)
+    return usb["reports"]

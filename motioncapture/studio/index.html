@@ -36,12 +36,30 @@
   <main id="workspace">
     <div id="grid" aria-label="相机预览"></div>
     <aside id="equipment">
-      <div class="steps"><button id="step-connect" aria-current="step">设备连接</button></div>
+      <div class="steps">
+        <button id="step-connect" aria-label="设备连接" aria-current="step">设备连接</button>
+        <button id="step-intrinsics" aria-label="镜头标定">镜头标定</button>
+        <button id="step-floor" aria-label="地面标定">地面标定</button>
+      </div>
       <section id="pairing">
         <p id="pair-help">按 USB 短编号选择设备。可先连接一路，遮挡镜头核对机位。</p>
         <div id="ports"></div>
         <button id="rescan">重新扫描</button>
         <button id="connect" class="primary wide">连接预览</button>
+        <div id="reuse" hidden>
+          <select id="profiles" aria-label="已保存标定"></select>
+          <button id="use-rig">载入标定</button>
+        </div>
+      </section>
+      <section id="calibration" hidden>
+        <label class="row">标定板<select id="paper"><option>A3</option><option>A1</option></select></label>
+        <label class="row">实测格长 (mm)<input id="square" required type="number" min="0.01" step="any" value="45"></label>
+        <button id="board-download">下载打印图案</button>
+        <p id="instruction"></p>
+        <div id="calibration-progress" role="status"></div>
+        <button id="board-record" class="wide primary">开始拍摄</button>
+        <button id="save-rig" class="wide primary" hidden>保存标定</button>
+        <div id="quality"></div>
       </section>
       <section id="selected-info">
         <h2 id="selected-label">01 左前</h2>
@@ -79,7 +97,12 @@
   </dialog>
   <template id="tile-template">
     <div class="tile">
-      <button class="picture"><img alt="" hidden><span class="placeholder"></span></button>
+      <button class="picture"><img alt="" hidden><span class="placeholder"></span>
+        <svg aria-hidden="true" class="overlay" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet">
+          <polygon points=""/>
+        </svg>
+      </button>
+      <span class="corners" hidden></span>
       <span class="badge"><b></b><i></i><span class="fps"></span></span>
       <button class="zoom"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/></svg></button>
       <button class="adjust">参数</button>

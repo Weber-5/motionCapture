@@ -8,7 +8,7 @@ from time import perf_counter
 
 from .analysis import event_clocks, reconstruct
 from .assets import DEMO, demo_cameras, fetch
-from .calibration import board_svg, calibrate, load_rig, recording, save_rig
+from .calibration import board_svg, calibrate, calibrate_usb, load_rig, recording, save_rig
 from .devices import VIRTUAL, discover, inventory, probe, read_bindings, resolve, save_bindings
 from .layout import plan
 from .pose import WholeBody
@@ -49,6 +49,12 @@ def parser():
         required=True,
         help="measured side of one printed floor square (nominal A1 90 mm, A3 45 mm)",
     )
+    usb = commands.add_parser("calibrate-usb", help="calibrate verified lens and floor takes")
+    usb.add_argument("intrinsics", type=Path)
+    usb.add_argument("floor", type=Path)
+    usb.add_argument("--rig", type=Path, required=True, help="new calibration file")
+    usb.add_argument("--floor-square-mm", type=float, required=True)
+    usb.add_argument("--lens-square-mm", type=float, default=45)
     demo = commands.add_parser(
         "demo", help="run the verified 4-view Pose2Sim demo, fetch if missing"
     )
@@ -195,6 +201,15 @@ def main():
                     f.write(board_svg(floor=args.floor))
                 paper = "A1, square 90 mm" if args.floor else "A3, square 45 mm"
                 print(f"{args.output} | print at 100% on {paper}. Measure before use.")
+            case "calibrate-usb":
+                report = calibrate_usb(
+                    args.intrinsics,
+                    args.floor,
+                    args.rig,
+                    args.floor_square_mm,
+                    lens_square_mm=args.lens_square_mm,
+                )
+                print(json.dumps(report, indent=2))
             case "calibrate":
                 if (
                     len({f.name for f in args.folders}) != len(args.folders)

@@ -1,0 +1,104 @@
+"""Keep an operator's candidate calibration separate from the last saved rig."""
+
+import math
+from datetime import datetime
+from pathlib import Path
+
+from .calibration import (
+    fit_usb_floor,
+    fit_usb_lenses,
+    load_usb_rig,
+    require_same_rig,
+    reuse_lenses,
+    save_rig,
+)
+from .layout import NAMES
+
+
+class SetupRig:
+    def __init__(self, root):
+        self.root = Path(root) / "calibration"
+        self.root.mkdir(exist_ok=True)
+        self.reset()
+
+    def reset(self):
+        self.lenses = None
+        self.candidate = None
+        self.path = None
+        self.squares = {"intrinsics": 45, "floor": 90}
+
+    @property
+    def saved(self):
+        return [
+            p.name
+            for p in sorted(self.root.glob("*.rig.json"), reverse=True)
+            if p.is_file() and p.resolve().parent == self.root.resolve()
+        ]
+
+    def status(self):
+        if self.candidate:
+            reports = self.candidate[1]["reports"]
+        elif self.lenses:
+            reports = {name: lens.report for name, lens in self.lenses.lenses.items()}
+        else:
+            reports = {}
+        return {
+            "lens": self.lenses is not None,
+            "floor": self.candidate is not None,
+            "reports": reports,
+            "squares": self.squares.copy(),
+            "saved": self.saved,
+            "active": self.path.name if self.path else None,
+        }
+
+    def begin(self, stage, square_mm, rig):
+        if type(square_mm) not in (int, float) or not math.isfinite(square_mm) or square_mm <= 0:
+            raise ValueError("请填写实测格长，单位为 mm")
+        if stage == "floor":
+            if not self.lenses:
+                raise ValueError("请先完成镜头标定")
+            require_same_rig(self.lenses.metadata, rig.identity())
+        elif stage == "intrinsics":
+            self.lenses = None
+        else:
+            raise ValueError("未知标定步骤")
+        self.path = self.candidate = None
+        self.squares[stage] = square_mm
+
+    def compute(self, clip):
+        if clip.stage == "intrinsics":
+            return fit_usb_lenses(clip.root, self.squares[clip.stage])
+        return fit_usb_floor(self.lenses, clip.root, self.squares[clip.stage])
+
+    def accept(self, stage, result):
+        if stage == "intrinsics":
+            self.lenses = result
+        else:
+            self.candidate = result
+
+    def save(self, rig):
+        if not self.candidate or self.path:
+            raise ValueError("请完成镜头与地面标定后再保存")
+        cameras, usb = self.candidate
+        require_same_rig(usb, rig.identity())
+        if tuple(c.name for c in cameras) != NAMES:
+            raise ValueError("缺少标定机位")
+        path = self.root / datetime.now().strftime("%Y%m%d-%H%M%S-%f.rig.json")
+        pending = path.with_suffix(".pending")
+        save_rig(pending, cameras, usb=usb)
+        load_usb_rig(pending, rig.identity())
+        pending.rename(path)
+        self.path = path
+
+    def restore(self, name, rig):
+        if name not in self.saved:
+            raise ValueError("未找到本机标定文件")
+        path = self.root / name
+        cameras, usb = load_usb_rig(path, rig.identity())
+        self.lenses = reuse_lenses(cameras, usb)
+        self.candidate = (cameras, usb)
+        self.path = path
+        self.squares = {"intrinsics": usb["lens_square_mm"], "floor": usb["floor_square_mm"]}
+
+    def parameters(self, name):
+        return self.lenses.lenses[name].parameters if self.lenses else None

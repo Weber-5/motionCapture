@@ -9,9 +9,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .calibration import board_outline, board_svg
 from .devices import inventory, read_bindings, save_bindings
 from .layout import NAMES
 from .rig import Rig
+from .setup_rig import SetupRig
 
 WEB = Path(__file__).parent / "studio"
 STATIC = {
@@ -37,6 +39,7 @@ class Station:
         self.thread = None
         self.current = None
         self.completed = {}
+        self.calibration = SetupRig(self.root)
         self.preferences = self.root / "preferences.json"
         self.theme = "system"
         self.notice = ""
@@ -65,6 +68,7 @@ class Station:
                 "current": self.current,
                 "completed": self.completed.copy(),
                 "job": self.job.copy() if self.job else None,
+                "calibration": self.calibration.status(),
                 "inventory": inventory(self.devices, self.bindings, self.rig.simulate),
             }
 
@@ -90,10 +94,14 @@ class Station:
         self.thread = threading.Thread(target=run, name=kind)
         self.thread.start()
 
-    def _start(self, stage, trial):
+    def _start(self, stage, trial, square_mm):
         if not isinstance(trial, str) or len(trial) > 50:
             raise ValueError("试次名称最多 50 字")
         trial = trial.strip() or "动作"
+        if self.rig.clip:
+            raise ValueError("请先停止录制")
+        if stage in ("intrinsics", "floor"):
+            self.calibration.begin(stage, square_mm, self.rig)
         # Only a server-generated ID is ever used as a directory component.
         directory = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         self.rig.start(self.takes / directory, stage, trial=trial)
@@ -104,7 +112,15 @@ class Station:
     def _stop(self):
         clip = self.rig.detach()
 
-        def saved(info):
+        def process():
+            info = clip.finish()
+            result = self.calibration.compute(clip) if clip.stage != "motion" else None
+            return info, result
+
+        def saved(result):
+            info, fit = result
+            if fit:
+                self.calibration.accept(clip.stage, fit)
             self.completed[clip.stage] = {
                 "id": clip.root.name,
                 "trial": info["trial"],
@@ -113,7 +129,12 @@ class Station:
             }
             self.current = None
 
-        self._run_job("verify", "校验四路文件", clip.finish, saved)
+        label = {
+            "intrinsics": "校验录像并计算内参",
+            "floor": "校验地面角点与外参",
+            "motion": "校验四路文件",
+        }
+        self._run_job("verify", label[clip.stage], process, saved)
 
     def _theme(self, theme):
         if theme not in ("system", "light", "dark"):
@@ -129,6 +150,8 @@ class Station:
             op = message.get("op")
             if self.job and op not in ("theme", "exit", "leave"):
                 raise ValueError("请等待当前任务完成")
+            if self.rig.clip and op not in ("theme", "stop", "cancel-recording", "leave", "exit"):
+                raise ValueError("录制中，已锁定机位和设置")
             if op == "theme":
                 self._theme(message.get("value"))
             elif op == "rescan":
@@ -147,6 +170,7 @@ class Station:
                     ]
                     save_bindings(mapping, self.devices, self.rig.simulate)
                     self.bindings = mapping
+                    self.calibration.reset()
                     self.notice = ""
                 except Exception:
                     self.rig.close()
@@ -154,7 +178,19 @@ class Station:
             elif op == "control":
                 self.rig.set(message.get("slot"), message.get("key"), message.get("value"))
             elif op == "start":
-                self._start(message.get("stage"), message.get("trial", ""))
+                self._start(
+                    message.get("stage"), message.get("trial", ""), message.get("square_mm")
+                )
+            elif op == "scene":
+                if message.get("stage") not in ("intrinsics", "floor", "motion"):
+                    raise ValueError("未知场景")
+                self.rig.scene(message["stage"])
+            elif op == "save-rig":
+                self.calibration.save(self.rig)
+                self.notice = ""
+            elif op == "use-rig":
+                self.calibration.restore(message.get("name"), self.rig)
+                self.notice = ""
             elif op == "stop":
                 self._stop()
             elif op == "cancel-recording":
@@ -266,14 +302,22 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/status":
                 self._send(station.snapshot())
                 return
+            if path in ("/api/board/A3", "/api/board/A1"):
+                self._send(board_svg(floor=path.endswith("A1")).encode(), "image/svg+xml")
+                return
             if path.startswith("/api/preview/") and (name := path[13:]) in NAMES:
                 try:
-                    image = station.rig.preview(name)
+                    raw, _ = station.rig.latest(name)
+                    image = station.rig.preview_image(name, raw)
+                    meta = {}
+                    if urlsplit(self.path).query == "board":
+                        overlay = board_outline(raw, station.calibration.parameters(name))
+                        meta["X-Board"] = json.dumps(overlay)
                 except ValueError:
                     # A request can be in flight when the operator closes all previews.
                     self._send(b"", "image/jpeg", 204)
                 else:
-                    self._send(image, "image/jpeg")
+                    self._send(image, "image/jpeg", **meta)
                 return
         elif path == "/api/action":
             if not data or self.headers.get_content_type() != "application/json":
