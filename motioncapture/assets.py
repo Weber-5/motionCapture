@@ -1,0 +1,119 @@
+"""Explicit, hash-verified downloads. No data are sent to the model providers."""
+
+from hashlib import file_digest
+from pathlib import Path
+from shutil import copyfileobj
+from tempfile import TemporaryDirectory
+from urllib.request import urlopen
+from zipfile import ZipFile
+
+import numpy as np
+
+from .geometry import Camera
+from .pose import MODEL_DIR
+
+DEMO = Path(".local/demo")
+POSE2SIM_REV = "87f252c81e4e97dd5a5433615bbc01cc3a52f74a"
+SAMPLE = f"https://raw.githubusercontent.com/perfanalytics/pose2sim/{POSE2SIM_REV}/Pose2Sim/Demo_SinglePerson"
+SAMPLE_SHA = {
+    "calibration/Calib.qca.txt": "fd90e4bbae3278ef1dc0cdd42a34ee06bf88286f628a02c00a29407aa39e34c5",
+    "videos/cam01.mp4": "cf4f2816c86bea4bfbea255333d8626ff32a3ecabdab8b0fb147cea9167fde3a",
+    "videos/cam02.mp4": "94ff87cf978b8406e8aa36ab3c5362e72848994e87652f0dc7a33c315e8e0442",
+    "videos/cam03.mp4": "b8b329f832f178f27ecb78d024d5026b96c6adb36c387bfe2c0af85eab8a11ca",
+    "videos/cam04.mp4": "b5c0e7863fd70d008e7178d3c556b045b0ea5f78fcd61ca548a0b2e807e641f7",
+}
+MODELS = {
+    "det.onnx": (
+        "rtmposev1/onnx_sdk/yolox_tiny_8xb8-300e_humanart-6f3252f9.zip",
+        "36e09ca555916253fa1b5d51bec01e48e98e1f0af966c51ce3e844d8c8fc4cfc",
+        "ceb11c07298f95c50d7c5abeb906d03340c85f23aa79e3e66966e7fb6c307250",
+    ),
+    "pose.onnx": (
+        "rtmw/onnx_sdk/rtmw-dw-x-l_simcc-cocktail14_270e-384x288_20231122.zip",
+        "a87e1af41a0a067776dba7d46e1c21c8f6e9f18e247e0e606718dd1f31e96ffd",
+        "bd033156e5104c4f5d2edfe0453e02661e30a2f3da453ec93c8764d561b83054",
+    ),
+}
+
+
+def _verify(path, expected):
+    with path.open("rb") as stream:
+        if file_digest(stream, "sha256").hexdigest() != expected:
+            raise ValueError(f"Hash mismatch for {path}")
+
+
+def _fetch(url, dest, digest, *, model_hash=None):
+    if dest.exists():
+        _verify(dest, model_hash or digest)
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    print(f"Fetching {dest} ...", flush=True)
+    with TemporaryDirectory(dir=dest.parent) as tmp:
+        file = Path(tmp) / "download"
+        with urlopen(url, timeout=120) as response, file.open("wb") as stream:
+            copyfileobj(response, stream)
+        _verify(file, digest)
+        if model_hash is not None:
+            with ZipFile(file) as archive:
+                (member,) = [name for name in archive.namelist() if name.endswith(".onnx")]
+                file = Path(tmp) / "verified.onnx"
+                with archive.open(member) as source, file.open("wb") as target:
+                    copyfileobj(source, target)
+            _verify(file, model_hash)
+        file.replace(dest)
+
+
+def fetch(include_demo=False):
+    for filename, (path, digest, model_hash) in MODELS.items():
+        _fetch(
+            f"https://download.openmmlab.com/mmpose/v1/projects/{path}",
+            MODEL_DIR / filename,
+            digest,
+            model_hash=model_hash,
+        )
+    if include_demo:
+        for file, digest in SAMPLE_SHA.items():
+            _fetch(f"{SAMPLE}/{file}", DEMO / file, digest)
+
+
+def demo_cameras():
+    """Only for the pinned Pose2Sim sample. It uses the Qualisys QCA coordinate convention."""
+    from xml.etree import ElementTree
+
+    path = DEMO / "calibration/Calib.qca.txt"
+    _verify(path, SAMPLE_SHA["calibration/Calib.qca.txt"])
+    cams = []
+    for element in ElementTree.parse(path).findall("cameras/camera"):
+        name = element.attrib["serial"]
+        tr = element.find("transform").attrib
+        center = np.array([float(tr[k]) for k in "xyz"]) / 1000
+        axes = np.array([[float(tr[f"r{i}{j}"]) for j in (1, 2, 3)] for i in (1, 2, 3)])
+        rotation = np.diag([1, -1, -1]) @ axes
+        intr = element.find("intrinsic").attrib
+        fx, fy, cx, cy = [
+            float(intr[k]) / 64
+            for k in ("focalLengthU", "focalLengthV", "centerPointU", "centerPointV")
+        ]
+        dist = [
+            float(intr[k]) / 64
+            for k in (
+                "radialDistortion1",
+                "radialDistortion2",
+                "tangentalDistortion1",
+                "tangentalDistortion2",
+            )
+        ]
+        # The first two files decode at 1080 px despite 1088 px QCA bounds.
+        # Keep the native pixel intrinsics as the reference importer does.
+        width = 1080 if name in ("cam01", "cam02") else 1088
+        cams.append(
+            Camera(
+                name,
+                (width, 1920),
+                [[fx, 0, cx], [0, fy, cy], [0, 0, 1]],
+                dist,
+                rotation,
+                -rotation @ center,
+            )
+        )
+    return cams

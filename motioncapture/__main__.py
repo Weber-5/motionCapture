@@ -1,0 +1,164 @@
+"""Run with python -m motioncapture --help from the project directory."""
+
+import argparse
+import json
+from datetime import datetime
+from pathlib import Path
+from time import perf_counter
+
+from .analysis import event_clocks, reconstruct
+from .assets import DEMO, demo_cameras, fetch
+from .calibration import board_svg, calibrate, load_rig, recording, save_rig
+from .pose import WholeBody
+from .video import infer_track
+
+
+def parser():
+    p = argparse.ArgumentParser(
+        prog="motioncapture", description="Offline, single-person 3D capture"
+    )
+    commands = p.add_subparsers(dest="command", required=True)
+    download = commands.add_parser("fetch", help="download and verify YOLOX-tiny and RTMW-L")
+    download.add_argument("--demo", action="store_true", help="also fetch the Pose2Sim clip")
+    board = commands.add_parser("board", help="generate a ChArUco target, print at 100%%")
+    board.add_argument("output", type=Path, nargs="?")
+    board.add_argument("--floor", action="store_true", help="large A1 floor target, default is A3")
+    cal = commands.add_parser(
+        "calibrate", help="use one folder per camera with intrinsics and floor videos"
+    )
+    cal.add_argument(
+        "folders", nargs="+", type=Path, help="camera folders, e.g. data/cam1 data/cam2"
+    )
+    cal.add_argument("--rig", type=Path, default=Path(".local/session.rig.json"))
+    cal.add_argument(
+        "--floor-square-mm",
+        type=float,
+        required=True,
+        help="measured side of one printed floor square (nominal A1 90 mm, A3 45 mm)",
+    )
+    demo = commands.add_parser(
+        "demo", help="run the verified 4-view Pose2Sim demo, fetch if missing"
+    )
+    motion = commands.add_parser(
+        "solve", help="process one motion.mp4, .mov or .mkv per camera folder"
+    )
+    motion.add_argument("folder", type=Path, help="parent of the camera folders")
+    motion.add_argument("--rig", type=Path, default=Path(".local/session.rig.json"))
+    sync = motion.add_mutually_exclusive_group(required=True)
+    sync.add_argument(
+        "--events",
+        metavar="CAM=FIRST,LAST",
+        nargs="+",
+        help="two shared events per view in seconds since first frame",
+    )
+    sync.add_argument(
+        "--synced", action="store_true", help="videos already have a common start and rate"
+    )
+    for mode in (demo, motion):
+        mode.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+        mode.add_argument("--flip", action="store_true", help="also run mirrored pose crops")
+        mode.add_argument(
+            "--refine-frames",
+            type=int,
+            default=0,
+            help="optional initial calibration frames for small rotations (3+ cameras)",
+        )
+        mode.add_argument("--output", type=Path, help="new directory for NPZ and CSV")
+    return p
+
+
+def _clocks(tracks, events):
+    if events is None:
+        return [(1, 0)] * len(tracks)
+    parsed = {}
+    for pair in events:
+        key, times = pair.split("=", 1)
+        a, b = map(float, times.split(","))
+        if key in parsed:
+            raise ValueError(f"Duplicate events for {key}")
+        parsed[key] = a, b
+    if set(parsed) != {tr.camera.name for tr in tracks}:
+        raise ValueError("Supply both events for each camera in the rig")
+    ordered = [parsed[tr.camera.name] for tr in tracks]
+    for (_, end), track in zip(ordered, tracks):
+        if end > track.time[-1] + 1e-8:
+            raise ValueError(f"Second event outside {track.camera.name}")
+    return event_clocks(ordered)
+
+
+def solve(args):
+    destination = args.output or Path("outputs") / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    if destination.exists():
+        raise FileExistsError(f"Choose a new output folder. {destination} already exists.")
+    if args.command == "demo":
+        fetch(include_demo=True)
+        cams = demo_cameras()
+        paths = [DEMO / "videos" / f"{cam.name}.mp4" for cam in cams]
+    else:
+        cams = load_rig(args.rig)
+        paths = [recording(args.folder / cam.name, "motion") for cam in cams]
+    net = WholeBody(device=args.device, flip=args.flip)
+    print(f"{net.provider} | YOLOX-tiny + RTMW-L | flip={args.flip}", flush=True)
+    start = perf_counter()
+    tracks = []
+    for cam, path in zip(cams, paths):
+        tracks.append(infer_track(cam, path, net))
+        print(f"{cam.name}  {len(tracks[-1].time)} frames", flush=True)
+    t1 = perf_counter()
+    clocks = _clocks(tracks, getattr(args, "events", None))
+    capture = reconstruct(tracks, clocks, refine_frames=args.refine_frames)
+    t2 = perf_counter()
+    capture.save(destination)
+    print(
+        json.dumps(
+            {
+                "frames": len(capture.time),
+                "decode_and_inference_s": round(t1 - start, 3),
+                "geometry_s": round(t2 - t1, 3),
+                "coverage": capture.coverage(),
+                "rotation_refinement": capture.validation,
+                "output": str(destination),
+            },
+            indent=2,
+        )
+    )
+
+
+def main():
+    p = parser()
+    args = p.parse_args()
+    try:
+        match args.command:
+            case "fetch":
+                fetch(args.demo)
+            case "board":
+                args.output = args.output or Path(
+                    ".local/floor.svg" if args.floor else ".local/board.svg"
+                )
+                args.output.parent.mkdir(exist_ok=True, parents=True)
+                with args.output.open("x", encoding="utf-8") as f:
+                    f.write(board_svg(floor=args.floor))
+                paper = "A1, square 90 mm" if args.floor else "A3, square 45 mm"
+                print(f"{args.output} | print at 100% on {paper}. Measure before use.")
+            case "calibrate":
+                if (
+                    len({f.name for f in args.folders}) != len(args.folders)
+                    or len(args.folders) < 2
+                ):
+                    p.error("Supply at least two uniquely named camera folders")
+                cameras = []
+                for folder in args.folders:
+                    camera, scores = calibrate(folder, args.floor_square_mm)
+                    print(camera.name, scores, "center_m", camera.center.round(4))
+                    cameras.append(camera)
+                args.rig.parent.mkdir(exist_ok=True, parents=True)
+                save_rig(args.rig, cameras)
+                print(args.rig)
+            case "demo" | "solve":
+                solve(args)
+    except (ValueError, OSError, RuntimeError) as exc:
+        p.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()

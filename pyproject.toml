@@ -1,0 +1,27 @@
+[project]
+name = "motioncapture"
+version = "0.1.0"
+description = "Making high-precision, markerless motion capture more accessible by combining machine learning with everyday smartphones and multi-view geometry."
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "av>=14,<17",
+    "numpy>=2.0,<2.3",
+    "opencv-python-headless>=4.11,<4.14",
+]
+
+[project.optional-dependencies]
+cpu = ["onnxruntime==1.20.1"]
+cuda = [
+    "onnxruntime-gpu==1.20.2",
+    "nvidia-cudnn-cu12==9.5.1.17",
+    "nvidia-cublas-cu12==12.6.4.1",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.3,<10", "ruff>=0.11"]
+
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "cuda" }]]
+
+[tool.ruff]
+line-length = 100
