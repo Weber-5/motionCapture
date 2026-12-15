@@ -1,21 +1,25 @@
 """Loopback-only operator station. No path or device link comes from the browser."""
 
 import json
+import os
 import secrets
 import threading
 import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from time import perf_counter
 from urllib.parse import parse_qs, urlsplit
 
 from .calibration import board_outline, board_svg
 from .devices import inventory, read_bindings, save_bindings
 from .layout import NAMES
+from .library import Library, fingerprint
 from .rig import Rig
 from .setup_rig import SetupRig
 from .sync import correct_frames, review_led, valid_pixel
 from .video import recorded_frame
+from .workflow import Cancelled, local_inputs, process, public_inputs
 
 WEB = Path(__file__).parent / "studio"
 STATIC = {
@@ -23,6 +27,7 @@ STATIC = {
     "/studio.css": ("studio.css", "text/css; charset=utf-8"),
     "/studio.js": ("studio.js", "text/javascript; charset=utf-8"),
     "/timing.js": ("timing.js", "text/javascript; charset=utf-8"),
+    "/analysis.js": ("analysis.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -36,8 +41,10 @@ class Station:
         self.lock = threading.RLock()
         self.devices = []
         self.bindings = {}
-        self.takes = self.root / "captures"
-        self.takes.mkdir(exist_ok=True)
+        self.library = Library(self.root, simulate)
+        self.takes = self.library.takes
+        self.cancel = threading.Event()
+        self.result = self.motion_rig = None
         self.job = None
         self.thread = None
         self.current = None
@@ -73,6 +80,10 @@ class Station:
                 "current": self.current,
                 "rois": self.rois.copy(),
                 "sync": self.review,
+                "history": self.library.recordings,
+                "exports": self.library.exports,
+                "result": self.result,
+                "motion_rig": self.motion_rig,
                 "completed": self.completed.copy(),
                 "job": self.job.copy() if self.job else None,
                 "calibration": self.calibration.status(),
@@ -91,6 +102,9 @@ class Station:
                 result = operation()
                 with self.lock:
                     publish(result)
+            except Cancelled as exc:
+                with self.lock:
+                    self.notice = str(exc)
             except Exception as exc:  # noqa: BLE001 - surface background failures to the operator
                 with self.lock:
                     self.notice = f"{label}失败，{str(exc) or type(exc).__name__}"
@@ -111,14 +125,18 @@ class Station:
             self.calibration.begin(stage, square_mm, self.rig)
         # Only a server-generated ID is ever used as a directory component.
         directory = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        profile = self.calibration.path if stage == "motion" else None
         self.rig.start(
             self.takes / directory,
             stage,
             trial=trial,
             rois=self.rois.copy() if stage == "motion" else None,
+            rig_sha256=fingerprint(profile) if profile else None,
         )
         if stage == "motion":
             self.motion = self.review = None
+            self.motion_rig = profile.name if profile else None
+            self.result = None
         self.current = {"id": directory, "stage": stage, "trial": trial}
         self.completed.pop(stage, None)
         self.notice = ""
@@ -140,6 +158,7 @@ class Station:
             if clip.stage == "motion":
                 self.motion = info
                 self.review = fit
+                self.library.refresh()
             else:
                 self.calibration.accept(clip.stage, fit)
             self.completed[clip.stage] = {
@@ -176,7 +195,74 @@ class Station:
         with path.open("x", encoding="utf-8") as f:
             json.dump(report, f, ensure_ascii=False, allow_nan=False, indent=2)
         self.review = report
+        self.result = None
         self.notice = ""
+
+    def _open_take(self, name):
+        def saved(pair):
+            info, review = pair
+            self.motion, self.review = info, review
+            self.completed["motion"] = {
+                "id": name,
+                "trial": info.get("trial") or "动作",
+                "streams": info["streams"],
+                "modes": info["modes"],
+            }
+            self.result = None
+            self.motion_rig = next(
+                (
+                    p
+                    for p in self.calibration.saved
+                    if fingerprint(self.calibration.root / p) == info.get("rig_sha256")
+                ),
+                None,
+            )
+
+        self._run_job("open", "复核历史原片", lambda: self.library.take(name), saved)
+
+    def _solve(self, message):
+        demo = message.get("demo") is True
+        if not demo:
+            root = self.motion_root()
+            profile = self.motion_rig
+            if not self.review or not self.review["timing"]:
+                raise ValueError("录像尚未对时。请先复核 LED 或逐帧指定事件。")
+            if profile not in self.calibration.saved:
+                raise ValueError("缺少本次录制对应的标定，请在完成标定后重新录制。")
+        if not self.rig.capacity(self.root)["enough"]:
+            raise ValueError("磁盘空间不足，请释放空间再解析")
+        self.cancel.clear()
+        name = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+
+        def update(label):
+            with self.lock:
+                if self.job and not self.cancel.is_set():
+                    self.job["label"] = label
+
+        def run():
+            start_time = perf_counter()
+            if demo:
+                inputs = public_inputs()
+            else:
+                inputs = local_inputs(
+                    root, self.calibration.root / profile, review=self.review, expected=self.motion
+                )
+            return process(
+                inputs,
+                self.library.results / name,
+                device=message.get("device", "cuda"),
+                anatomy=message.get("anatomy") is True,
+                flip=message.get("flip") is True,
+                progress=update,
+                cancelled=self.cancel.is_set,
+                started=start_time,
+            )
+
+        def done(metrics):
+            self.library.refresh()
+            self.result = {"id": name, "metrics": metrics}
+
+        self._run_job("solve", "核验解析输入", run, done)
 
     def _theme(self, theme):
         if theme not in ("system", "light", "dark"):
@@ -190,7 +276,7 @@ class Station:
     def action(self, message):
         with self.lock:
             op = message.get("op")
-            if self.job and op not in ("theme", "exit", "leave"):
+            if self.job and op not in ("theme", "exit", "leave", "cancel-solve"):
                 raise ValueError("请等待当前任务完成")
             if self.rig.clip and op not in (
                 "theme",
@@ -237,6 +323,20 @@ class Station:
                 self.rig.pulse()
             elif op == "correct":
                 self._correct(message.get("frames"))
+            elif op == "open-take":
+                self._open_take(message.get("name"))
+            elif op == "solve":
+                self._solve(message)
+            elif op == "cancel-solve":
+                if not self.job or self.job["kind"] != "solve":
+                    raise ValueError("没有正在解析的试次")
+                self.cancel.set()
+                self.job["label"] = "正在取消，请稍候"
+            elif op == "open-output":
+                folder = self.library.output(message.get("name"))
+                if os.name != "nt":
+                    raise ValueError("请在项目本地结果目录中查看文件")
+                os.startfile(folder)
             elif op == "start":
                 self._start(
                     message.get("stage"), message.get("trial", ""), message.get("square_mm")
@@ -266,6 +366,7 @@ class Station:
             return self.snapshot()
 
     def close(self):
+        self.cancel.set()
         with self.lock:
             self.rig.close()
         if self.thread:

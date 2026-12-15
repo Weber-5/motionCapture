@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import asdict, dataclass
+from hashlib import sha256
 from itertools import pairwise
 from pathlib import Path
 
@@ -361,6 +362,8 @@ def load_motion_rig(path, root):
             raise ValueError("USB recording incomplete or missing its capture manifest")
         return _cameras(data), None
     info = load_clip(root, "motion")
+    if info.get("rig_sha256") and sha256(path.read_bytes()).hexdigest() != info["rig_sha256"]:
+        raise ValueError("录像与标定文件不对应，请选择该次录制使用的原标定。")
     cameras, _ = load_usb_rig(path, info)
     return cameras, info
 

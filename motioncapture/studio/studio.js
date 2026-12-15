@@ -178,7 +178,7 @@ async function preview(tile) {
 function updateTile(tile, view) {
   const ok = view?.live;
   tile.el.classList.toggle("live", !!ok);
-  tile.adjust.disabled = !ok;
+  tile.adjust.disabled = !ok || !!state.job;
   tile.fps.textContent = ok ? "采集 "+view.fps.toFixed(1)+" · 预览 "+(tile.rate || "—")+" fps" :
     view?.error ? "已中断" : view ? "连接中" : "未连接";
   if (!ok) {
@@ -483,8 +483,9 @@ function render(info) {
     "　·　计划 "+inventory.planned_model;
   $("step-connect").classList.toggle("done",info.ready);
   $("connect").textContent = bound ? "关闭预览" : "连接预览";
-  $("connect").disabled = !!info.recording;
+  $("connect").disabled = !!info.recording || !!info.job;
   $("rescan").hidden = bound;
+  $("rescan").disabled = !!info.job;
   $("pair-help").textContent = bound ? "依次遮挡 01 至 04，确认端口与画面一致。" :
     "按 USB 短编号选择设备。可先连接一路，遮挡镜头核对机位。";
   for (const [name,tile] of cameras) {
@@ -496,6 +497,7 @@ function render(info) {
   calibrationPanel(info);
   recordPanel(info);
   timingPanel(info);
+  analysisPanel(info);
   showNotice();
 }
 document.addEventListener("DOMContentLoaded",poll);

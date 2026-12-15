@@ -9,6 +9,7 @@ from .calibration import BOARD
 from .devices import STANDARD_MODE, VIRTUAL, validate_setting
 from .geometry import Camera
 from .layout import AIM, FPS, SIZE, plan
+from .mannequin import backdrop, phase, render
 
 DEVICES = VIRTUAL
 PERIOD = 1.0 / FPS
@@ -80,8 +81,10 @@ class SimulatedCamera:
         self.number = 0
         self.floor = board_frame(self.camera.project(CORNERS * [2, -2, 2]))
         self.stage = "floor"
-        self._cache_key = None
         self.pulse = -1.0
+        self.first_pulse = None
+        self.background = backdrop(self.camera)
+        self.packets = {}
 
     def set(self, name, value):
         validate_setting(self.controls, name, value)
@@ -96,20 +99,25 @@ class SimulatedCamera:
     def read(self):
         instant = self.origin + self.number * PERIOD
         time.sleep(max(0, instant - time.perf_counter()))
-        pose = int(max(0, instant - self.start_time) * 2) if self.stage == "intrinsics" else None
-        lit = self.stage == "motion" and 0 <= instant - self.pulse < 0.30
-        key = (self.stage, pose, lit)
-        if self._cache_key != key:
-            image = self.floor if pose is None else lens_frame(self.camera, pose)
-            if self.stage == "motion":
-                image = np.full_like(self.floor, 130)
+        stage = self.stage
+        pose = int(max(0, instant - self.start_time) * 2) % 32 if stage == "intrinsics" else None
+        lit = stage == "motion" and 0 <= instant - self.pulse < 0.30
+        if stage == "motion":
+            pose = phase(instant - (self.first_pulse or instant))
+        key = (stage, pose, lit)
+        if key not in self.packets:
+            if stage == "motion":
+                image = render(self.camera, self.background, pose)
                 center = LED_PIXELS[self.index]
                 cv2.circle(image, center, 26, (38, 45, 55), -1)
                 cv2.circle(image, center, 15, (255, 255, 255) if lit else (15, 20, 30), -1)
-            self._packet = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
-            self._cache_key = key
+            else:
+                image = self.floor if pose is None else lens_frame(self.camera, pose)
+            self.packets[key] = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 90])[
+                1
+            ].tobytes()
         self.number += 1
-        return round((instant - self.origin) * 1e9), round(instant * 1e9), self._packet
+        return round((instant - self.origin) * 1e9), round(instant * 1e9), self.packets[key]
 
     def close(self):
         pass

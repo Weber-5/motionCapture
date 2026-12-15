@@ -5,10 +5,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .analysis import bend
+from .landmarks import ANGLES, MIDPOINTS, catalog
 
 UI = Path(__file__).parent / "viewer"
-BENDS = [(11, 13, 15), (12, 14, 16), (5, 7, 9), (6, 8, 10)]
+ANGLE_ORDER = [2, 3, 0, 1, 4, 5, 6, 7]  # Retain the original player knee/elbow order.
 
 
 def _numbers(array, scale=1):
@@ -19,25 +19,46 @@ def _numbers(array, scale=1):
 def review_data(capture):
     geom = capture.geometry
     cams = capture.cameras
-    # Omit the dense face contour. Retain head, hands, feet and optional anatomical markers.
+    # Keep the compact body array compatible. The face and midpoints have their own IDs.
     indices = [*range(23), *range(91, geom.xyz.shape[1])]
-    angles = np.column_stack([bend(geom.xyz, triplet) for triplet in BENDS])
-    count = geom.inliers[:, :, :23].sum(axis=0)
+    angles = np.column_stack(list(capture.angles.values()))[:, ANGLE_ORDER]
+    count = geom.inliers.sum(axis=0)
+    derived = capture.derived
     for k, instant in enumerate(capture.time):
         yield {
             "t": round(float(instant - capture.time[0]), 6),
+            "source_s": float(instant),
             "p": _numbers(geom.xyz[k, indices], 1000),
+            "face": _numbers(geom.xyz[k, 23:91], 1000),
+            "d": _numbers(derived[k], 1000),
             "a": _numbers(angles[k], 10),
             "n": count[k].tolist(),
-            "e": _numbers(geom.rms_px[k, :23], 10),
+            "e": _numbers(geom.rms_px[k], 10),
+            "ray": _numbers(geom.angle_deg[k], 10),
             "uv": [_numbers(view[k, :23, :2]) for view in capture.observations],
-            "used": [geom.inliers[j, k, :23].astype(int).tolist() for j in range(len(cams))],
+            "used": [geom.inliers[j, k].astype(int).tolist() for j in range(len(cams))],
         }
 
 
-def write_review(capture, output: Path, *, demo=False, fragment=False):
+def write_review(
+    capture, output: Path, *, demo=False, fragment=False, simulated=False, trial=None, check=None
+):
+    mapping = catalog(capture.geometry.xyz.shape[1] > 133)
+    ids = [point["id"] for point in mapping["points"] if point["index"] is not None]
     meta = {
-        "source": "Pose2Sim" if demo else "本地采集",
+        "schema": 2,
+        "catalog": mapping,
+        "point_ids": {
+            "p": ids[:23] + ids[91:],
+            "face": ids[23:91],
+            "d": list(MIDPOINTS),
+            "quality": ids,
+            "uv": ids[:23],
+        },
+        "angle_columns": [list(ANGLES)[i] for i in ANGLE_ORDER],
+        "source": "Pose2Sim" if demo else "模拟采集" if simulated else "本地采集",
+        "trial": trial,
+        "time_origin_s": float(capture.time[0]),
         "anatomy": capture.geometry.xyz.shape[1] > 133,
         "cameras": [
             {
@@ -70,9 +91,11 @@ def write_review(capture, output: Path, *, demo=False, fragment=False):
         f.write(json.dumps(meta, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")[:-1])
         f.write(',"frames":[')
         for i, frame in enumerate(review_data(capture)):
+            if check and i % 64 == 0:
+                check()
             if i:
                 f.write(",")
-            json.dump(frame, f, separators=(",", ":"), allow_nan=False)
+            f.write(json.dumps(frame, separators=(",", ":"), allow_nan=False))
         f.write("]}</script>")
         f.write("<script>" + script + "</script>")
         if not fragment:

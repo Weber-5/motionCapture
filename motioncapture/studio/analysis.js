@@ -1,0 +1,82 @@
+"use strict";
+function analysisPanel(info) {
+  const busy = !!info.job || !!info.recording, display = page==="record";
+  const current = info.completed.motion, result = info.result;
+  $("history").hidden = !display;
+  $("history").disabled = busy;
+  $("demo").disabled = busy;
+  $("solve").hidden = busy || !current;
+  $("solve").disabled = !info.sync?.timing || !info.motion_rig || !info.capacity.enough;
+  $("cancel-solve").hidden = info.job?.kind!=="solve";
+  $("summary").hidden = !result || busy;
+  for (const item of ["provider","anatomy","flip"]) $(item).disabled = busy;
+  if (busy || !display) return;
+  if (info.sync?.timing && !info.motion_rig && !marking) {
+    $("record-help").textContent = "录像已对时，但缺少对应标定。请先保存标定再重新录制。";
+  }
+  if (!info.capacity.enough) $("record-help").textContent = "磁盘空间不足，请释放空间后重试。";
+  if (result && !marking && info.capacity.enough) {
+    const m = result.metrics;
+    const main = m.coverage.main_12;
+    $("record-help").textContent = m.trial+" · 已生成 "+m.frames+" 帧 · 12 点齐全 "+
+      (100*main.complete_fraction).toFixed(1)+"% · "+m.provider;
+  }
+}
+$("history").onclick = () => {
+  const list = $("take-list");
+  list.replaceChildren();
+  for (const [id,entry] of Object.entries(state.history)) {
+    const button = make("button",entry.trial+"　·　"+id+(entry.calibration ? "" : "　未绑定标定"));
+    button.onclick = async () => {
+      $("library").close();
+      $("trial").value = entry.trial;
+      await act("open-take",{name:id});
+    };
+    list.append(button);
+  }
+  if (!list.children.length) list.append(make("p","暂无已保存的录像。"));
+  $("library").showModal();
+};
+async function startAnalysis(demo) {
+  if (demo) {
+    $("config").close();
+    if (page!=="record") {
+      page="record";
+      if (zoomed()) setZoom(selected);
+      render(state);
+    }
+  }
+  await act("solve",{demo,device:$("provider").value,anatomy:$("anatomy").checked,flip:$("flip").checked});
+}
+$("solve").onclick = () => startAnalysis(false);
+$("demo").onclick = () => startAnalysis(true);
+$("cancel-solve").onclick = () => act("cancel-solve");
+$("summary").onclick = () => {
+  const {id,metrics:m} = state.result;
+  const c = m.coverage.main_12;
+  const out = $("numbers");
+  out.replaceChildren(make("h2",m.trial),make("p",id+" · "+m.source));
+  const add = (label,value) => {
+    const row = make("div",undefined,"row");
+    row.append(make("span",label),make("strong",value));
+    out.append(row);
+  };
+  add("实际后端",m.provider);
+  add("重建帧数 / 片长",m.frames+" / "+m.duration_s.toFixed(3)+" s");
+  add("解码与推理 / 三维重建",m.decode_and_inference_s+" s / "+m.geometry_s+" s");
+  add("全程离线解析",m.total_s+" s");
+  add("主要点至少两路支持",c.count_ge_2+" / "+c.observations+"（缺 "+c.missing+"）");
+  add("12 点齐全帧",c.complete_frames+" / "+c.frames+"（"+(100*c.complete_fraction).toFixed(2)+"%）");
+  const init = m.initialization;
+  if (init) {
+    add("站姿初始化",({ready:"通过",review:"需复查",insufficient:"证据不足"})[init.status]);
+    for (const warning of init.warnings) out.append(make("p", warning));
+    if (init.pelvis_center_m) {
+      add("骨盆中心 (m)",init.pelvis_center_m.join(", "));
+      add("双臂展开角",init.arm_spread_deg.join("° / ")+"°");
+    }
+  }
+  out.append(make("p","角度为无符号几何量。覆盖率及重投影误差不能代表真人关节的定位精度。"));
+  $("metrics").showModal();
+};
+$("open-output").onclick = () => act("open-output",{name:state.result.id});

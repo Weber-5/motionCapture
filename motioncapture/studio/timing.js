@@ -34,13 +34,19 @@ function timingPanel(info) {
   $("review-sync").hidden = !sync || !!info.job || !!info.recording;
   $("review-sync").classList.toggle("warning", !sync?.timing);
   $("review-sync").textContent = sync?.timing ? "对时复核" : "无法对时 · 逐帧复核";
-  if (!visible || !info.ready || info.job || !info.capacity.enough) return;
+  if (!visible || info.job || !info.capacity.enough || (!info.ready && !sync)) return;
   if (marking) {
     const point = info.rois[selected];
     $("record-help").textContent = "在每路图像中点选同一盏灯的中心，点击可修改。"+cameras.get(selected).label+
       (point ? "　("+point.join(", ")+") px" : "　未标记");
   } else if (info.recording) {
-    $("record-help").textContent += "　首尾留熄灯画面，各亮约 0.3 秒，间隔 ≥ 2 秒。";
+    const t = info.guide_s;
+    const prompt = t===null ? "首尾留熄灯画面，亮灯约 0.3 秒后垂臂站立。" :
+      t<3 ? "垂臂自然站立　"+Math.ceil(3-t)+" 秒" :
+      t<6 ? "双臂向外展开 30° 至 45°　"+Math.ceil(6-t)+" 秒" :
+      info.simulated && t<15 ? "模拟慢速深蹲中，可补闪一次复核。" :
+      "开始动作，完成后再闪一次并留出熄灯画面。";
+    $("record-help").textContent += "　"+prompt;
   } else if (sync) {
     $("record-help").textContent = info.completed.motion.trial + " · 文件已校验　"+(!sync.timing ?
       "请逐帧指定事件或重录。" : (sync.method==="manual" ? "手动对时" : "LED 对时")+

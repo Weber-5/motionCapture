@@ -34,12 +34,40 @@ MODELS = {
         "bd033156e5104c4f5d2edfe0453e02661e30a2f3da453ec93c8764d561b83054",
     ),
 }
+ANATOMY_SHA = "2fba1d2175ab9fb5d8bfd679b65f52f7e8d1a314f5c69c78661b075ab1b2a238"
 
 
 def _verify(path, expected):
     with path.open("rb") as stream:
         if file_digest(stream, "sha256").hexdigest() != expected:
             raise ValueError(f"Hash mismatch for {path}")
+
+
+def checked_models(anatomy=False):
+    """Fail before creating any inference session if a pinned model is absent or changed."""
+    labels = {"det.onnx": "YOLOX-tiny", "pose.onnx": "RTMW-L", "synthpose.onnx": "SynthPose-B"}
+    expected = {k: v[2] for k, v in MODELS.items()}
+    if anatomy:
+        expected["synthpose.onnx"] = ANATOMY_SHA
+    for file, sha in expected.items():
+        try:
+            _verify(MODEL_DIR / file, sha)
+        except (OSError, ValueError) as exc:
+            extra = " --anatomy" if anatomy else ""
+            raise ValueError(
+                f"{file} 缺失或校验失败。请保留异常文件并移至缓存外，运行 python -m motioncapture fetch{extra}"
+            ) from exc
+    return {labels[k]: {"filename": k, "sha256": v} for k, v in expected.items()}
+
+
+def checked_demo():
+    for file, digest in SAMPLE_SHA.items():
+        try:
+            _verify(DEMO / file, digest)
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                "公开样例缺失或校验失败，请检查缓存并运行 python -m motioncapture fetch --demo"
+            ) from exc
 
 
 def _fetch(url, dest, digest, *, model_hash=None):
@@ -77,7 +105,7 @@ def fetch(include_demo=False, anatomy=False):
             "https://huggingface.co/qtpose/synthpose-base-52-onnx/resolve/"
             "0f2f66f49c32dc01df40e41d1e0374a5039a4dd5/synthpose_base_52.onnx",
             MODEL_DIR / "synthpose.onnx",
-            "2fba1d2175ab9fb5d8bfd679b65f52f7e8d1a314f5c69c78661b075ab1b2a238",
+            ANATOMY_SHA,
         )
     if include_demo:
         for file, digest in SAMPLE_SHA.items():

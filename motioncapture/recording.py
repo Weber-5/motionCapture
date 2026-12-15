@@ -41,7 +41,7 @@ def storage(path, bytes_per_second):
     }
 
 
-def _times(path):
+def timestamps(path):
     sidecar = path.with_suffix(".timestamps.csv")
     with sidecar.open(encoding="ascii") as f:
         if f.readline().strip() != "source_ns,host_ns":
@@ -56,7 +56,7 @@ def precise_times(path):
     """Matroska PTS are rounded to ms. Keep the camera clock for interpolation."""
     if not path.with_suffix(".timestamps.csv").exists():
         return None
-    ns = _times(path)
+    ns = timestamps(path)
     return (ns[:, 0] - ns[0, 0]) / NS
 
 
@@ -128,7 +128,7 @@ class _Writer:
         if self.count < 2:
             raise ValueError(f"{self.name}: Too few frames. Take is incomplete.")
         stamps = np.asarray(self.stamps, dtype=np.int64)
-        if not np.array_equal(_times(self.path), stamps):
+        if not np.array_equal(timestamps(self.path), stamps):
             raise ValueError(f"{self.name}: timestamps changed while writing")
         return {
             **_stats(stamps, self.rate),
@@ -147,7 +147,7 @@ def _validate_stream(root, info, name, *, decode):
         raise ValueError(f"Incomplete {info['stage']} files for {name}")
     entry = info["streams"][name]
     try:
-        ns = _times(path)
+        ns = timestamps(path)
         stats = _stats(ns, Fraction(*info["modes"][name]["rate"]))
         if (
             any(entry.get(k) != v for k, v in stats.items())
@@ -233,6 +233,7 @@ class Clip:
         rois=None,
         modes=None,
         trial=None,
+        rig_sha256=None,
     ):
         if stage not in STAGES:
             raise ValueError("Unknown recording stage")
@@ -255,6 +256,7 @@ class Clip:
             "controls": controls or {},
             "led_rois": rois or {},
             "trial": trial,
+            "rig_sha256": rig_sha256,
             "time_unit": "ns",
             "source_clock": "Media Foundation sample time" if not simulated else "simulation",
             "host_clock": "QPC arrival",

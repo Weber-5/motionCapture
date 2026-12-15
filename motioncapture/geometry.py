@@ -161,4 +161,5 @@ def triangulate(cameras, observations, *, min_score=0.3, max_error_px=12.0, min_
     support[:, ~good] = False
     rms = np.sqrt((np.where(support, err, 0) ** 2).sum(axis=0) / np.maximum(1, support.sum(axis=0)))
     rms[~good] = np.nan
+    angle[~good] = np.nan
     return Reconstruction(xyz, support, rms, angle)

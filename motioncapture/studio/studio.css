@@ -108,7 +108,14 @@ dialog::backdrop { background: #0e162f55 }
 #control-fields input { width: 7em }
 #readback { color: var(--warn); font-size: .9rem }
 details { margin-top: 1em; font-size: .9rem; color: var(--muted) }
-#trial { width: 14em }
+#trial { width: 11em }
+#take-list { display: grid; gap: .5rem }
+#take-list button { text-align: left; overflow-wrap: anywhere }
+#numbers { font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+#numbers .row { border-bottom: 1px solid var(--line); padding: .35em 0 }
+#numbers strong { text-align: right }
+#anatomy,#flip { width: 1.15rem; height: 1.15rem; accent-color: var(--blue) }
+code { overflow-wrap: anywhere }
 #storage { font-variant-numeric: tabular-nums; font-size: .95rem }
 #mark { margin-left: auto; padding: .3rem .7rem }
 #mark[aria-pressed="true"],#pulse { color: var(--accent); border-color: var(--accent); background: var(--soft) }

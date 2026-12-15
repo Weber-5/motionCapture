@@ -6,16 +6,13 @@ from datetime import datetime
 from pathlib import Path
 from time import perf_counter
 
-from .analysis import event_clocks, reconstruct
-from .assets import DEMO, demo_cameras, fetch
-from .calibration import board_svg, calibrate, calibrate_usb, load_motion_rig, recording, save_rig
+from .assets import fetch
+from .calibration import board_svg, calibrate, calibrate_usb, save_rig
 from .devices import VIRTUAL, discover, inventory, probe, read_bindings, resolve, save_bindings
 from .layout import plan
-from .pose import WholeBody
 from .recording import load_clip
-from .review import write_review
 from .sync import correct_events, parse_events, review_led
-from .video import infer_track
+from .workflow import legacy_clocks, local_inputs, process, public_inputs
 
 
 def parser():
@@ -122,16 +119,13 @@ def list_devices(args):
 
 
 def _clocks(tracks, events):
-    if events is None:
-        return [(1, 0)] * len(tracks)
-    parsed = parse_events(events)
-    if set(parsed) != {tr.camera.name for tr in tracks}:
-        raise ValueError("Supply both events for each camera in the rig")
-    ordered = [parsed[tr.camera.name] for tr in tracks]
-    for pair, track in zip(ordered, tracks):
-        if len(pair) != 2 or pair[1] > track.time[-1] + 1e-8:
-            raise ValueError(f"Second event outside {track.camera.name}")
-    return event_clocks(ordered)
+    clocks = legacy_clocks([tr.camera for tr in tracks], events)
+    if events:
+        parsed = parse_events(events)
+        for track in tracks:
+            if parsed[track.camera.name][1] > track.time[-1] + 1e-8:
+                raise ValueError(f"Second event outside {track.camera.name}")
+    return clocks
 
 
 def _review(args, info):
@@ -152,62 +146,31 @@ def _review(args, info):
 
 
 def solve(args):
+    started = perf_counter()
     destination = args.output or Path("outputs") / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     if destination.exists():
         raise FileExistsError(f"Choose a new output folder. {destination} already exists.")
-    review = None
     if args.command == "demo":
         fetch(include_demo=True, anatomy=args.anatomy)
-        cams = demo_cameras()
-        paths = [DEMO / "videos" / f"{cam.name}.mp4" for cam in cams]
+        inputs = public_inputs()
     else:
-        cams, info = load_motion_rig(args.rig, args.folder)
-        if info:
-            if args.synced:
-                raise ValueError("USB recordings require --led or --events, never --synced")
-            review = _review(args, info)
-            paths = [args.folder / cam.name / "motion.mkv" for cam in cams]
-        else:
-            if args.led:
-                raise ValueError("Use --events or --synced for a non-USB import")
-            paths = [recording(args.folder / cam.name, "motion") for cam in cams]
-    if args.refine_frames < 0 or (args.refine_frames and len(cams) < 3):
-        raise ValueError("Use a nonnegative prefix length, and 3+ cameras for refinement")
-    net = WholeBody(device=args.device, flip=args.flip, anatomy=args.anatomy)
-    extra = " + SynthPose-B" if args.anatomy else ""
-    print(f"{net.provider} | YOLOX-tiny + RTMW-L{extra} | flip={args.flip}", flush=True)
-    start = perf_counter()
-    tracks = []
-    for cam, path in zip(cams, paths):
-        tracks.append(infer_track(cam, path, net))
-        print(f"{cam.name}  {len(tracks[-1].time)} frames", flush=True)
-    t1 = perf_counter()
-    clocks = (
-        review["timing"]["clocks"] if review else _clocks(tracks, getattr(args, "events", None))
-    )
-    capture = reconstruct(tracks, clocks, refine_frames=args.refine_frames)
-    t2 = perf_counter()
-    capture.save(destination)
-    if review:
-        (destination / "timing.json").write_text(
-            json.dumps(review, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8"
+        inputs = local_inputs(
+            args.folder, args.rig, events=args.events, synced=args.synced, led=args.led
         )
-    write_review(capture, destination / "review.html", demo=args.command == "demo")
-    if getattr(args, "compare_views", False):
-        print(json.dumps(capture.compare_views(), indent=2))
-    print(
-        json.dumps(
-            {
-                "frames": len(capture.time),
-                "decode_and_inference_s": round(t1 - start, 3),
-                "geometry_s": round(t2 - t1, 3),
-                "coverage": capture.coverage(),
-                "rotation_refinement": capture.validation,
-                "output": str(destination),
-            },
-            indent=2,
-        )
+    result = process(
+        inputs,
+        destination,
+        device=args.device,
+        flip=args.flip,
+        anatomy=args.anatomy,
+        refine_frames=args.refine_frames,
+        compare_views=getattr(args, "compare_views", False),
+        started=started,
+        progress=lambda text: print(text, flush=True),
     )
+    if "comparison" in result:
+        print(json.dumps(result.pop("comparison"), indent=2))
+    print(json.dumps({**result, "output": str(destination)}, indent=2))
 
 
 def main():

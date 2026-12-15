@@ -54,4 +54,7 @@ outputs/
 *.incomplete.json
 *.sync.json
 timing.json
+points.json
+metrics.json
+*.result.json
 review.html

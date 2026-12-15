@@ -1,0 +1,79 @@
+"""Index only completed local recordings and exports belonging to the selected mode."""
+
+import json
+from hashlib import sha256
+from pathlib import Path
+
+from .recording import MANIFEST, load_clip
+from .sync import correct_frames, review_led
+from .workflow import METRICS
+
+
+def fingerprint(path):
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def _entries(parent, filename):
+    base = parent.resolve()
+    for path in sorted(parent.glob("*/" + filename), reverse=True):
+        if path.parent.name.startswith(".") or path.resolve().parent.parent != base:
+            continue
+        try:
+            entry = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(entry, dict):
+                yield path.parent, entry
+        except (ValueError, OSError):
+            continue
+
+
+class Library:
+    def __init__(self, root, simulated):
+        self.simulated = simulated
+        self.takes = Path(root) / "captures"
+        self.results = Path(root) / "results"
+        self.takes.mkdir(exist_ok=True)
+        self.results.mkdir(exist_ok=True)
+        self.refresh()
+
+    def refresh(self):
+        self.recordings = {
+            folder.name: {
+                "trial": str(data.get("trial") or "动作"),
+                "calibration": data.get("rig_sha256"),
+            }
+            for folder, data in _entries(self.takes, MANIFEST)
+            if data.get("simulated") is self.simulated and data.get("stage") == "motion"
+        }
+        self.exports = {
+            folder.name: {"trial": str(data.get("trial") or "动作"), "source": data.get("source")}
+            for folder, data in _entries(self.results, METRICS)
+            if data.get("source") in ("Pose2Sim", "simulated" if self.simulated else "usb")
+            and all(
+                (folder / file).is_file()
+                for file in ("capture.npz", "review.html", "angles.csv", "landmarks.csv")
+            )
+        }
+
+    def take(self, name):
+        if not isinstance(name, str) or name not in self.recordings:
+            raise ValueError("未找到已完成的试次")
+        folder = self.takes / name
+        if folder.resolve().parent != self.takes.resolve():
+            raise ValueError("请选择本机录制目录下的试次")
+        info = load_clip(folder, "motion")
+        if info["simulated"] is not self.simulated:
+            raise ValueError("不可混用真实与模拟片段")
+        review = review_led(folder, info)
+        latest = max(folder.glob("*.sync.json"), default=None)
+        if latest:
+            data = json.loads(latest.read_text(encoding="utf-8"))
+            review = correct_frames(folder, info, review, data["manual"]["frames"])
+        return info, review
+
+    def output(self, name):
+        if not isinstance(name, str) or name not in self.exports:
+            raise ValueError("请先选择已完成的解析结果")
+        folder = (self.results / name).resolve()
+        if folder.parent != self.results.resolve() or not folder.is_dir():
+            raise ValueError("结果目录已移动，请重新打开应用")
+        return folder

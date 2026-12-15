@@ -8,6 +8,7 @@
   <link rel="icon" href="data:,">
   <script defer src="/studio.js"></script>
   <script defer src="/timing.js"></script>
+  <script defer src="/analysis.js"></script>
 </head>
 <body>
   <header class="top">
@@ -29,6 +30,7 @@
   <div id="notice" role="alert" hidden></div>
   <section class="strip" id="strip">
     <input type="text" id="trial" maxlength="50" aria-label="试次" value="动作 01" hidden>
+    <button id="history" hidden>历史试次</button>
     <strong id="connected">正在检查设备…</strong>
     <span id="device-info"></span>
     <span id="calibrated" hidden>未标定</span>
@@ -75,6 +77,9 @@
     <span id="record-help" role="status"></span>
     <button id="inspect" hidden>文件详情</button>
     <button id="review-sync" hidden>对时复核</button>
+    <button id="solve" class="primary" hidden>开始解析</button>
+    <button id="cancel-solve" hidden>取消解析</button>
+    <button id="summary" hidden>解析详情</button>
   </section>
   <footer id="recorder" hidden>
     <span id="record-mode"></span>
@@ -111,8 +116,23 @@
     <form method="dialog" class="dialog-title"><h2>设置</h2><button aria-label="关闭设置">×</button></form>
     <p id="planned"></p>
     <p>固定 1920 × 1080 MJPEG，30 fps 档，纯视频。请现场核对相机及端口。</p>
+    <label class="row">离线推理后端<select id="provider"><option value="cuda">CUDA · 优先</option><option value="cpu">CPU</option></select></label>
+    <label class="row">额外 35 个 SynthPose 标志点<input type="checkbox" id="anatomy"></label>
+    <label class="row">镜像增强（增加耗时）<input type="checkbox" id="flip"></label>
+    <button id="demo" class="wide primary">解析已缓存的公开样例</button>
+    <p>使用本机已校验的 Pose2Sim 样例。模型或视频缺失时可运行 <code>python -m motioncapture fetch --demo --anatomy</code>。</p>
     <button id="system">外观跟随系统</button>
     <button id="quit">退出并释放设备</button>
+  </dialog>
+  <dialog id="library">
+    <form method="dialog" class="dialog-title"><h2>历史试次</h2><button aria-label="关闭历史试次">×</button></form>
+    <p>仅列出本机当前模式下已完成的动作录像。载入时复核原片、对应标定和对时记录，不要求重新连接相机。</p>
+    <div id="take-list"></div>
+  </dialog>
+  <dialog id="metrics">
+    <form method="dialog" class="dialog-title"><h2>解析详情</h2><button aria-label="关闭解析详情">×</button></form>
+    <div id="numbers"></div>
+    <button id="open-output">打开结果目录</button>
   </dialog>
   <dialog id="controls">
     <form method="dialog" class="dialog-title"><h2 id="control-title">摄像头设置</h2><button aria-label="关闭摄像头设置">×</button></form>

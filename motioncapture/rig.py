@@ -11,6 +11,7 @@ import numpy as np
 from .devices import VIRTUAL, LiveCamera, discover, resolve, supported
 from .layout import NAMES, SIZE
 from .recording import Clip, storage
+from .sync import led_signal
 
 START_TIMEOUT = 12
 FRAME_TIMEOUT = 2
@@ -81,6 +82,8 @@ class Rig:
         self.closing = threading.Event()
         self.monitor = None
         self.failure = ""
+        self.guide_start = None
+        self.dark = []
 
     def enumerate(self):
         return VIRTUAL if self.simulate else discover()
@@ -165,6 +168,24 @@ class Rig:
                     view.check_readback()
                     if self.clip and arrival >= self.started_ns:
                         self.clip.submit(name, stamp, arrival, jpeg)
+                        guide = (
+                            self.clip
+                            if name == "cam01"
+                            and self.guide_start is None
+                            and name in self.clip.info["led_rois"]
+                            else None
+                        )
+                    else:
+                        guide = None
+                if guide:
+                    raw = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
+                    level = led_signal(raw, guide.info["led_rois"]["cam01"])
+                    with self.lock:
+                        if self.clip is guide:
+                            if len(self.dark) < 6:
+                                self.dark.append(level)
+                            elif level - np.median(self.dark) > 30:
+                                self.guide_start = arrival
         except Exception as exc:  # noqa: BLE001 - any worker failure must abort the whole take
             with self.lock:
                 if not self.closing.is_set():
@@ -238,6 +259,8 @@ class Rig:
             instant = time.perf_counter()
             for view in self.views.values():
                 view.source.pulse = instant
+                if view.source.first_pulse is None:
+                    view.source.first_pulse = instant
 
     def status(self):
         with self.lock:
@@ -248,6 +271,9 @@ class Rig:
                 "views": views,
                 "recording": self.clip.stage if self.clip else None,
                 "elapsed": (time.perf_counter_ns() - self.started_ns) / 1e9 if self.clip else 0,
+                "guide_s": (time.perf_counter_ns() - self.guide_start) / 1e9
+                if self.clip and self.guide_start is not None
+                else None,
                 "ready": set(views) == set(NAMES)
                 and all(v["live"] and not v["pending"] for v in views.values()),
                 "simulated": self.simulate,
@@ -272,7 +298,7 @@ class Rig:
             view.pending = (key, value, revision, time.monotonic())
             view.check_readback()
 
-    def start(self, path, stage, *, rois=None, trial=None):
+    def start(self, path, stage, *, rois=None, trial=None, rig_sha256=None):
         with self.lock:
             state = self.status()
             if self.clip or not state["ready"]:
@@ -291,13 +317,18 @@ class Rig:
                 rois=rois,
                 modes=modes,
                 trial=trial,
+                rig_sha256=rig_sha256,
             )
             self.clip = clip.__enter__()
             self.started_ns = time.perf_counter_ns()
+            self.guide_start = None
+            self.dark = []
             if self.simulate:
                 for v in self.views.values():
                     v.source.stage = stage
                     v.source.start_time = self.started_ns / 1e9
+                    v.source.pulse = -1.0
+                    v.source.first_pulse = None
 
     def detach(self):
         """Latch the same stop boundary for all slots. Caller must finalize this clip."""

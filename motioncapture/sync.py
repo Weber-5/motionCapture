@@ -19,7 +19,7 @@ def led_signal(image, center):
     if not (0 <= x < w and 0 <= y < h):
         raise ValueError("LED centre must lie in the image")
     tile = image[max(0, y - 36) : y + 37, max(0, x - 36) : x + 37]
-    gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
+    gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY) if tile.ndim == 3 else tile
     u, v = min(x, 36), min(y, 36)
     core = gray[max(0, v - 12) : v + 13, max(0, u - 12) : u + 13].ravel()
     return float(np.partition(core, -25)[-25:].mean() - np.median(gray))

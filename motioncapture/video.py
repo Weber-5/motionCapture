@@ -8,7 +8,7 @@ import av
 import numpy as np
 
 from .geometry import Camera
-from .recording import precise_times
+from .recording import precise_times, timestamps
 
 
 @dataclass
@@ -18,6 +18,7 @@ class Track:
     points: np.ndarray
     readout_ms: float = 0.0
     reference_row: float | None = None
+    stamps_ns: np.ndarray | None = None
 
     def __post_init__(self):
         self.time = np.asarray(self.time, dtype=float)
@@ -140,7 +141,7 @@ def recorded_frame(path, index):
     raise ValueError(f"Frame {index} does not match its timestamp")
 
 
-def infer_track(camera, path, model, *, batch_size=4, limit=None):
+def infer_track(camera, path, model, *, batch_size=4, limit=None, progress=None):
     times, points = [], []
     source = islice(frames(path), limit)
     while batch := list(islice(source, batch_size)):
@@ -148,8 +149,13 @@ def infer_track(camera, path, model, *, batch_size=4, limit=None):
         if any(image.shape[1::-1] != camera.size for image in images):
             raise ValueError(f"{camera.name}: video size does not match calibration {camera.size}")
         times.extend(stamps)
+        if progress:
+            progress(len(times))
         points.extend(model(images))
-    return Track(camera, times, points)
+    stamps = (
+        timestamps(path)[: len(times)] if path.with_suffix(".timestamps.csv").is_file() else None
+    )
+    return Track(camera, times, points, stamps_ns=stamps)
 
 
 def align(tracks, clocks):

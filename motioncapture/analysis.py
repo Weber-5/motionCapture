@@ -1,6 +1,7 @@
 """Reconstruct a recording and report geometry separately from anatomical measurements."""
 
 import csv
+import json
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
@@ -8,16 +9,11 @@ from pathlib import Path
 import numpy as np
 
 from .geometry import Reconstruction, triangulate
+from .landmarks import ANGLES, JOINTS, MIDPOINTS, catalog, derived_points, geometry_angle
 from .markers import NAMES
 from .refine import leave_one_out, refine_rotations
 from .video import align
 
-JOINTS = {
-    "left_elbow": (5, 7, 9),
-    "right_elbow": (6, 8, 10),
-    "left_knee": (11, 13, 15),
-    "right_knee": (12, 14, 16),
-}
 PARTS = {
     "main_12": slice(5, 17),
     "feet_6": slice(17, 23),
@@ -47,11 +43,7 @@ def event_clocks(events):
 def bend(xyz, triplet):
     """Unsigned 3D segment deflection in degrees. Straight is 0, missing stays NaN."""
     a, b, c = triplet
-    u = xyz[:, b] - xyz[:, a]
-    v = xyz[:, c] - xyz[:, b]
-    angle = np.arctan2(np.linalg.norm(np.cross(u, v), axis=1), (u * v).sum(axis=1))
-    angle[(np.linalg.norm(u, axis=1) < 1e-6) | (np.linalg.norm(v, axis=1) < 1e-6)] = np.nan
-    return np.degrees(angle)
+    return geometry_angle(xyz, (a, b), (b, c))
 
 
 @dataclass
@@ -61,6 +53,16 @@ class Capture:
     cameras: list
     geometry: Reconstruction
     validation: dict
+    tracks: list | None = None
+    clocks: np.ndarray | None = None
+
+    @property
+    def angles(self):
+        return {name: geometry_angle(self.geometry.xyz, u, v) for name, (_, u, v) in ANGLES.items()}
+
+    @property
+    def derived(self):
+        return derived_points(self.geometry.xyz)
 
     @property
     def bends(self):
@@ -71,13 +73,26 @@ class Capture:
         parts = PARTS.copy()
         if count.shape[1] > 133:
             parts["anatomical_35"] = slice(133, 168)
-        return {
+        coverage = {
             part: {
                 f"views_ge_{n}": round(float((count[:, sl] >= n).mean()), 5)
                 for n in range(2, len(self.cameras) + 1)
             }
             for part, sl in parts.items()
         }
+
+        main = count[:, 5:17]
+        complete = (main >= 2).all(axis=1)
+        coverage["main_12"].update(
+            observations=main.size,
+            missing=int((main < 2).sum()),
+            frames=len(main),
+            complete_frames=int(complete.sum()),
+            incomplete_frames=int((~complete).sum()),
+            complete_fraction=round(float(complete.mean()), 6),
+            **{f"count_ge_{n}": int((main >= n).sum()) for n in range(2, len(self.cameras) + 1)},
+        )
+        return coverage
 
     def compare_views(self):
         """Hold calibration fixed and compare main-joint completeness on the unused suffix."""
@@ -94,46 +109,124 @@ class Capture:
                 output["complete_12_point_frames"][names] = int(ok.all(axis=1).sum())
         return output
 
-    def save(self, folder: Path):
+    def save(self, folder: Path, *, check=None):
         folder.mkdir(parents=True, exist_ok=False)
         g = self.geometry
+        anatomy = g.xyz.shape[1] > 133
+        mapping = catalog(anatomy)
+        derived = self.derived
+        angles = self.angles
+        source = {}
+        if self.tracks:
+            for i, track in enumerate(self.tracks):
+                source[f"source_time_s_{i}"] = track.time
+                source[f"source_uv_score_{i}"] = track.points.astype(np.float32, copy=False)
+                if track.stamps_ns is not None:
+                    source[f"source_ns_{i}"] = track.stamps_ns[:, 0]
+                    source[f"host_ns_{i}"] = track.stamps_ns[:, 1]
+            source["clock_rate_offset_s"] = self.clocks
+            source["aligned_camera_time_s"] = np.array([a * self.time + b for a, b in self.clocks])
+            source["readout_ms"] = [track.readout_ms for track in self.tracks]
+            source["reference_rows"] = [track.reference_row for track in self.tracks]
         np.savez_compressed(
             folder / "capture.npz",
             time_s=self.time,
             observations_uv_score=self.observations,
             xyz_m=g.xyz,
+            valid=np.isfinite(g.xyz).all(axis=2),
             inliers=g.inliers,
             rms_px=g.rms_px,
             angle_deg=g.angle_deg,
-            additional_marker_names=np.asarray(NAMES if g.xyz.shape[1] > 133 else [], dtype=str),
+            coco_wholebody_ids=np.arange(133),
+            additional_marker_names=np.asarray(NAMES if anatomy else [], dtype=str),
+            derived_ids=list(MIDPOINTS),
+            derived_xyz_m=derived,
+            derived_valid=np.isfinite(derived).all(axis=2),
+            angle_columns=list(angles),
+            joint_angles_deg=np.column_stack(list(angles.values())),
             camera_names=[c.name for c in self.cameras],
             camera_size_wh=[c.size for c in self.cameras],
             K=[c.K for c in self.cameras],
             R=[c.R for c in self.cameras],
             t_m=[c.t for c in self.cameras],
             **{f"distortion_{i}": c.distortion for i, c in enumerate(self.cameras)},
+            **source,
+        )
+        (folder / "points.json").write_text(
+            json.dumps(mapping, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         with (folder / "angles.csv").open("w", newline="", encoding="utf-8") as f:
             out = csv.writer(f)
-            out.writerow(["time_s", *(name + "_bend_deg" for name in JOINTS)])
-            for row in zip(self.time, *self.bends.values()):
-                out.writerow([format(x, ".7g") if np.isfinite(x) else "" for x in row])
-        self._write_points(folder / "landmarks.csv", "coco_wholebody_id", range(133), 0)
-        if g.xyz.shape[1] > 133:
-            self._write_points(folder / "markers.csv", "synthpose_marker", NAMES, 133)
+            out.writerow(["time_s", *angles])
+            for row in zip(self.time, *angles.values()):
+                out.writerow([number(x) for x in row])
+        with (folder / "derived.csv").open("w", newline="", encoding="utf-8") as f:
+            out = csv.writer(f)
+            out.writerow(["time_s", "derived_id", "x_m", "y_m", "z_m", "valid", "source_ids"])
+            for t, frame in zip(self.time, derived):
+                for point, (key, (a, b)) in zip(frame, MIDPOINTS.items()):
+                    out.writerow(
+                        [
+                            number(t),
+                            key,
+                            *map(number, point),
+                            int(np.isfinite(point).all()),
+                            f"{a}|{b}",
+                        ]
+                    )
+        self._write_points(folder / "landmarks.csv", "coco_wholebody_id", range(133), 0, check)
+        if anatomy:
+            self._write_points(folder / "markers.csv", "synthpose_marker", NAMES, 133, check)
 
-    def _write_points(self, path, column, names, start):
+    def _write_points(self, path, column, names, start, check):
         g = self.geometry
         count = g.inliers.sum(axis=0)
+        camera_names = [c.name for c in self.cameras]
         with path.open("w", newline="", encoding="utf-8") as f:
             out = csv.writer(f)
-            out.writerow(["time_s", column, "x_m", "y_m", "z_m", "views", "rms_px"])
+            out.writerow(
+                [
+                    "time_s",
+                    column,
+                    "x_m",
+                    "y_m",
+                    "z_m",
+                    "views",
+                    "rms_px",
+                    "valid",
+                    "inlier_cameras",
+                    "ray_angle_deg",
+                ]
+            )
+            masks = {}
             for i, t in enumerate(self.time):
+                if check and i % 64 == 0:
+                    check()
                 for j, name in enumerate(names, start):
-                    point = g.xyz[i, j]
-                    coords = [format(x, ".7g") if np.isfinite(x) else "" for x in point]
-                    rms = format(g.rms_px[i, j], ".5g") if count[i, j] else ""
-                    out.writerow([format(t, ".8g"), name, *coords, count[i, j], rms])
+                    mask = g.inliers[:, i, j].tobytes()
+                    if mask not in masks:
+                        masks[mask] = json.dumps(
+                            [c for c, used in zip(camera_names, mask) if used],
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        )
+                    valid = count[i, j] >= 2
+                    out.writerow(
+                        [
+                            number(t),
+                            name,
+                            *map(number, g.xyz[i, j]),
+                            count[i, j],
+                            number(g.rms_px[i, j]) if valid else "",
+                            int(valid),
+                            masks[mask],
+                            number(g.angle_deg[i, j]) if valid else "",
+                        ]
+                    )
+
+
+def number(value):
+    return format(value, ".12g") if np.isfinite(value) else ""
 
 
 def _refine(cameras, obs, prefix):
@@ -164,7 +257,7 @@ def _refine(cameras, obs, prefix):
     return (fitted if metrics["applied"] else cameras), metrics
 
 
-def reconstruct(tracks, clocks, *, refine_frames=0):
+def reconstruct(tracks, clocks, *, refine_frames=0, check=None):
     times, obs = align(tracks, clocks)
     cameras = [tr.camera for tr in tracks]
     metrics = {}
@@ -173,6 +266,8 @@ def reconstruct(tracks, clocks, *, refine_frames=0):
     parts = []
     # Bound the SVD working set even for long recordings.
     for start in range(0, len(times), 64):
+        if check:
+            check()
         batch = obs[:, start : start + 64]
         parts.append(triangulate(cameras, batch.reshape(len(cameras), -1, 3)))
     count = obs.shape[2]
@@ -182,4 +277,71 @@ def reconstruct(tracks, clocks, *, refine_frames=0):
         np.concatenate([p.rms_px for p in parts]).reshape(-1, count),
         np.concatenate([p.angle_deg for p in parts]).reshape(-1, count),
     )
-    return Capture(times, obs, cameras, geo, metrics)
+    return Capture(times, obs, cameras, geo, metrics, tracks, np.asarray(clocks, dtype=float))
+
+
+def initialize(capture, first_flash_s):
+    """Two static poses after the first light. Keep absolute world coordinates and angles."""
+    t = capture.time - first_flash_s
+    xyz = capture.geometry.xyz
+    warnings = []
+    if not np.isfinite(first_flash_s) or len(t) < 2:
+        return {"status": "insufficient", "warnings": ["请检查首闪时间"]}
+    poses = []
+    for start, stop, label in ((0.6, 2.8, "自然站立"), (3.8, 5.9, "A 字姿势")):
+        within = (t >= start) & (t <= stop)
+        pose = xyz[within, 5:17]
+        visible = np.isfinite(pose).all(axis=2)
+        expected = round((stop - start) / np.median(np.diff(t)))
+        if (
+            len(pose) < max(12, 0.75 * expected)
+            or np.ptp(t[within]) < 1.6
+            or visible.mean(axis=0).min() < 0.65
+        ):
+            return {
+                "status": "insufficient",
+                "warnings": [f"{label}时长或关节可见率不足，请检查遮挡和时间轴"],
+            }
+        center = np.nanmedian(pose, axis=0)
+        if np.nanpercentile(np.linalg.norm(pose - center, axis=2), 90) > 0.06:
+            warnings.append(f"{label}阶段移动或关键点抖动较大")
+        poses.append(center)
+    neutral, arms = poses
+    bends = {}
+    lengths = {}
+    for name, (a, b, c) in JOINTS.items():
+        start = (0.6 <= t) & (t <= 2.8)
+        data = bend(xyz[start], (a, b, c))
+        side, joint = name.split("_")
+        segments = ("thigh", "shank") if joint == "knee" else ("upper_arm", "forearm")
+        for seg, (i, j) in zip(segments, ((a, b), (b, c))):
+            distances = np.linalg.norm(xyz[start, i] - xyz[start, j], axis=1)
+            if (
+                np.isfinite(distances).mean() < 0.6
+                or np.nanmedian(distances) < 0.05
+                or np.isfinite(data).mean() < 0.5
+            ):
+                return {"status": "insufficient", "warnings": ["自然站立时缺少连续的有效肢段"]}
+            lengths[f"{side}_{seg}"] = round(float(np.nanmedian(distances)), 5)
+        bends[name] = round(float(np.nanmedian(data)), 2)
+
+    # Check each arm against the downward vertical, relative to its own shoulder.
+    def arm_angles(pose):
+        delta = pose[4:6] - pose[:2]
+        return np.degrees(np.arctan2(np.linalg.norm(delta[:, :2], axis=1), -delta[:, 2]))
+
+    spread = arm_angles(arms)
+    if (arm_angles(neutral) > 30).any() or (spread < 20).any() or (spread > 75).any():
+        warnings.append("请先垂臂站立，再将双臂向外打开约 30 至 45 度")
+    if np.linalg.norm(arms[4] - arms[5]) < np.linalg.norm(arms[0] - arms[1]) + 0.2:
+        warnings.append("A 字姿势双手间距偏小，请检查双臂是否展开")
+    if max(bends["left_knee"], bends["right_knee"]) > 30:
+        warnings.append("自然站立时膝弯曲较大，请检查起始姿势")
+    return {
+        "status": "review" if warnings else "ready",
+        "warnings": warnings,
+        "pelvis_center_m": neutral[6:8].mean(axis=0).round(5).tolist(),
+        "neutral_bend_deg": bends,
+        "segment_lengths_m": lengths,
+        "arm_spread_deg": spread.round(1).tolist(),
+    }
