@@ -9,6 +9,8 @@ from time import perf_counter
 from .analysis import event_clocks, reconstruct
 from .assets import DEMO, demo_cameras, fetch
 from .calibration import board_svg, calibrate, load_rig, recording, save_rig
+from .devices import VIRTUAL, discover, inventory, probe, read_bindings, resolve, save_bindings
+from .layout import plan
 from .pose import WholeBody
 from .review import write_review
 from .video import infer_track
@@ -19,6 +21,13 @@ def parser():
         prog="motioncapture", description="Offline, single-person 3D capture"
     )
     commands = p.add_subparsers(dest="command", required=True)
+    commands.add_parser(
+        "plan", help="print the USB installation layout and cable lengths in metres"
+    )
+    devices = commands.add_parser("devices", help="list local camera IDs without opening video")
+    devices.add_argument("--simulate", action="store_true", help="use four virtual devices")
+    devices.add_argument("--bind", nargs="+", metavar="CAM=ID", help="replace saved slot choices")
+    devices.add_argument("--probe", action="store_true", help="verify modes on selected slots")
     download = commands.add_parser("fetch", help="download and verify YOLOX-tiny and RTMW-L")
     download.add_argument("--demo", action="store_true", help="also fetch the Pose2Sim clip")
     board = commands.add_parser("board", help="generate a ChArUco target, print at 100%%")
@@ -73,6 +82,27 @@ def parser():
         )
         mode.add_argument("--output", type=Path, help="new directory for the player, NPZ and CSV")
     return p
+
+
+def list_devices(args):
+    devices = VIRTUAL if args.simulate else discover()
+    if args.bind:
+        mapping = dict(item.split("=", 1) for item in args.bind)
+        if len(mapping) != len(args.bind):
+            raise ValueError("Duplicate camera slot")
+    else:
+        mapping = read_bindings(args.simulate)
+    report = inventory(devices, mapping, args.simulate)
+    if args.probe:
+        report["modes"] = {}
+        for name, device in resolve(mapping, devices).items():
+            try:
+                report["modes"][name] = probe(device)
+            except RuntimeError as exc:
+                raise RuntimeError(f"{name}: {exc}") from exc
+    if args.bind:
+        save_bindings(mapping, devices, args.simulate)
+    print(json.dumps(report, indent=2))
 
 
 def _clocks(tracks, events):
@@ -143,6 +173,10 @@ def main():
     args = p.parse_args()
     try:
         match args.command:
+            case "plan":
+                print(json.dumps(plan(), indent=2))
+            case "devices":
+                list_devices(args)
             case "fetch":
                 fetch(args.demo, args.anatomy)
             case "board":

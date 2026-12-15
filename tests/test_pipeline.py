@@ -1,8 +1,6 @@
 import csv
 import json
 from dataclasses import replace
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
@@ -15,12 +13,6 @@ from motioncapture.geometry import Camera
 from motioncapture.refine import leave_one_out, refine_rotations
 from motioncapture.review import write_review
 from motioncapture.video import Track, align
-
-
-@pytest.fixture
-def scratch():
-    with TemporaryDirectory(prefix="mocap-") as folder:
-        yield Path(folder)
 
 
 def rig():

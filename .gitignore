@@ -48,4 +48,7 @@ outputs/
 *.qca.txt
 *.capture.json
 *.rig.json
+*.bindings.json
+*.timestamps.csv
+*.incomplete.json
 review.html
