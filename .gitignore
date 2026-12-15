@@ -52,4 +52,6 @@ outputs/
 *.bindings.json
 *.timestamps.csv
 *.incomplete.json
+*.sync.json
+timing.json
 review.html

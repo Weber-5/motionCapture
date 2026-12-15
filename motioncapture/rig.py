@@ -231,6 +231,14 @@ class Rig:
                 v.source.stage = stage
                 v.source.start_time = time.perf_counter()
 
+    def pulse(self):
+        with self.lock:
+            if not self.simulate or not self.clip or self.clip.stage != "motion":
+                raise ValueError("仅模拟动作录制支持模拟闪灯")
+            instant = time.perf_counter()
+            for view in self.views.values():
+                view.source.pulse = instant
+
     def status(self):
         with self.lock:
             views = {name: v.status() for name, v in self.views.items()}

@@ -16,6 +16,8 @@ class Track:
     camera: Camera
     time: np.ndarray
     points: np.ndarray
+    readout_ms: float = 0.0
+    reference_row: float | None = None
 
     def __post_init__(self):
         self.time = np.asarray(self.time, dtype=float)
@@ -34,22 +36,53 @@ class Track:
         ):
             raise ValueError("Expected one set of [u, v, score] detections per timestamp")
 
+        height = self.camera.size[1]
+        if self.reference_row is None:
+            self.reference_row = (height - 1) / 2
+        if (
+            not np.isfinite(self.readout_ms)
+            or abs(self.readout_ms) >= 1000 * np.median(np.diff(self.time))
+            or not 0 <= self.reference_row <= height - 1
+            or (self.readout_ms and height < 2)
+        ):
+            raise ValueError(
+                "Measured readout must be shorter than a frame and have a valid reference row"
+            )
+
     def sample(self, target):
-        """Linear interpolation only across short gaps. Never extrapolate."""
-        target = np.asarray(target, dtype=float)
-        right = np.searchsorted(self.time, target).clip(1, len(self.time) - 1)
+        """Use raw time gaps even when row delays shift a landmark's exposure."""
+        target = np.atleast_1d(np.asarray(target, dtype=float))
+        if target.ndim != 1 or not np.isfinite(target).all():
+            raise ValueError("Provide a finite one-dimensional sampling timeline")
+        if not self.readout_ms:
+            return self._interpolate(target, self.time, self.points)
+        out = np.empty((len(target), *self.points.shape[1:]), dtype=float)
+        last = self.camera.size[1] - 1
+        for i in range(self.points.shape[1]):
+            points = self.points[:, i : i + 1].copy()
+            y = points[:, 0, 1]
+            valid = (y >= 0) & (y <= last)
+            corrected = self.time + np.where(valid, y - self.reference_row, 0) * self.readout_ms / (
+                1000 * last
+            )
+            if np.any(np.diff(corrected) <= 0):
+                raise ValueError("Measured readout creates non-increasing exposure times")
+            points[~valid] = np.nan
+            out[:, i : i + 1] = self._interpolate(target, corrected, points)
+        return out
+
+    def _interpolate(self, target, times, points):
+        right = np.searchsorted(times, target).clip(1, len(times) - 1)
         left = right - 1
-        dt = self.time[right] - self.time[left]
-        mix = ((target - self.time[left]) / dt)[:, None, None]
-        a, b = self.points[left], self.points[right]
+        mix = ((target - times[left]) / (times[right] - times[left]))[:, None, None]
+        a, b = points[left], points[right]
         out = (1 - mix) * a + mix * b
         out[..., 2] = np.minimum(a[..., 2], b[..., 2])
-        out[dt > 1.6 * np.median(np.diff(self.time))] = np.nan
-        # An exact timestamp remains usable even when a neighbor is missing.
+        out[self.time[right] - self.time[left] > 1.6 * np.median(np.diff(self.time))] = np.nan
         for idx in (left, right):
-            exact = np.isclose(target, self.time[idx], rtol=0.0, atol=1e-8)
-            out[exact] = self.points[idx[exact]]
-        out[(target < self.time[0] - 1e-8) | (target > self.time[-1] + 1e-8)] = np.nan
+            exact = np.isclose(target, times[idx], rtol=0.0, atol=1e-8)
+            out[exact] = points[idx[exact]]
+        out[(target < times[0] - 1e-8) | (target > times[-1] + 1e-8)] = np.nan
         return out
 
 
@@ -83,6 +116,28 @@ def frames(path: Path, *, stride=1):
             yield t, image
         if times is not None and count != len(times):
             raise ValueError(f"Truncated video or timestamp file in {path.name}")
+
+
+def recorded_frame(path, index):
+    """Seek to a recorded MJPEG packet and verify the exact PTS before showing it."""
+    times = precise_times(path)
+    if times is None or type(index) is not int or not 0 <= index < len(times):
+        raise ValueError("Invalid USB frame index")
+    t = float(times[index])
+    with av.open(str(path)) as video:
+        stream = video.streams.video[0]
+        if stream.codec_context.name != "mjpeg":
+            raise ValueError("Expected an MJPEG recording")
+        video.seek(max(0, int(t / stream.time_base) - 2), stream=stream, backward=True)
+        for packet in video.demux(stream):
+            if not packet.size or packet.pts is None:
+                continue
+            delta = float(packet.pts * packet.time_base) - t
+            if abs(delta) <= 0.00051:
+                return t, bytes(packet)
+            if delta > 0:
+                break
+    raise ValueError(f"Frame {index} does not match its timestamp")
 
 
 def infer_track(camera, path, model, *, batch_size=4, limit=None):

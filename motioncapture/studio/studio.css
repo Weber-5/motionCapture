@@ -109,7 +109,21 @@ dialog::backdrop { background: #0e162f55 }
 #readback { color: var(--warn); font-size: .9rem }
 details { margin-top: 1em; font-size: .9rem; color: var(--muted) }
 #trial { width: 14em }
-#storage { margin-left: auto; font-variant-numeric: tabular-nums; font-size: .95rem }
+#storage { font-variant-numeric: tabular-nums; font-size: .95rem }
+#mark { margin-left: auto; padding: .3rem .7rem }
+#mark[aria-pressed="true"],#pulse { color: var(--accent); border-color: var(--accent); background: var(--soft) }
+#pulse { padding: .3rem .7rem }
+#grid.marking .picture { cursor: crosshair }
+.led-cross { fill: none; stroke: #00ffe5; stroke-width: 6; filter: drop-shadow(0 0 4px #06222e) }
+#timing { width: min(96vw,58rem); font-variant-numeric: tabular-nums }
+#sync-summary { font-size: .94rem; display: grid; gap: .32rem }
+#sync-summary div { border-bottom: 1px solid var(--line); padding: .25rem 0 }
+#still { display: block; max-height: 32vh; width: 100%; object-fit: contain; background: #15191e; border-radius: .65rem }
+#still-index { width: 100%; accent-color: var(--blue); padding: .35rem 0 }
+#event-actions { flex-wrap: wrap; gap: .4rem }
+#event-list { display: grid; grid-template-columns: 1fr 1fr; font-size: .9rem; color: var(--muted) }
+#edit-error, #sync-summary .warning { color: var(--warn) }
+#review-sync.warning { border-color: var(--warn); color: var(--warn) }
 #calibrated { color: var(--muted); border-left: 1px solid var(--line); padding-left: .85em }
 #record-status { display: flex; gap: .75rem; justify-content: center; align-items: center; padding: .3rem var(--padding) .6rem; font-size: .92rem; color: var(--muted) }
 #record-help { overflow-wrap: anywhere }

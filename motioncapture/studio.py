@@ -7,19 +7,22 @@ import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from .calibration import board_outline, board_svg
 from .devices import inventory, read_bindings, save_bindings
 from .layout import NAMES
 from .rig import Rig
 from .setup_rig import SetupRig
+from .sync import correct_frames, review_led, valid_pixel
+from .video import recorded_frame
 
 WEB = Path(__file__).parent / "studio"
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/studio.css": ("studio.css", "text/css; charset=utf-8"),
     "/studio.js": ("studio.js", "text/javascript; charset=utf-8"),
+    "/timing.js": ("timing.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -39,6 +42,8 @@ class Station:
         self.thread = None
         self.current = None
         self.completed = {}
+        self.rois = {}
+        self.motion = self.review = None
         self.calibration = SetupRig(self.root)
         self.preferences = self.root / "preferences.json"
         self.theme = "system"
@@ -66,6 +71,8 @@ class Station:
                 "notice": self.notice,
                 "capacity": self.rig.capacity(self.root),
                 "current": self.current,
+                "rois": self.rois.copy(),
+                "sync": self.review,
                 "completed": self.completed.copy(),
                 "job": self.job.copy() if self.job else None,
                 "calibration": self.calibration.status(),
@@ -104,7 +111,14 @@ class Station:
             self.calibration.begin(stage, square_mm, self.rig)
         # Only a server-generated ID is ever used as a directory component.
         directory = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        self.rig.start(self.takes / directory, stage, trial=trial)
+        self.rig.start(
+            self.takes / directory,
+            stage,
+            trial=trial,
+            rois=self.rois.copy() if stage == "motion" else None,
+        )
+        if stage == "motion":
+            self.motion = self.review = None
         self.current = {"id": directory, "stage": stage, "trial": trial}
         self.completed.pop(stage, None)
         self.notice = ""
@@ -114,12 +128,19 @@ class Station:
 
         def process():
             info = clip.finish()
-            result = self.calibration.compute(clip) if clip.stage != "motion" else None
+            result = (
+                self.calibration.compute(clip)
+                if clip.stage != "motion"
+                else review_led(clip.root, info)
+            )
             return info, result
 
         def saved(result):
             info, fit = result
-            if fit:
+            if clip.stage == "motion":
+                self.motion = info
+                self.review = fit
+            else:
                 self.calibration.accept(clip.stage, fit)
             self.completed[clip.stage] = {
                 "id": clip.root.name,
@@ -132,9 +153,30 @@ class Station:
         label = {
             "intrinsics": "校验录像并计算内参",
             "floor": "校验地面角点与外参",
-            "motion": "校验四路文件",
+            "motion": "校验四路文件和 LED 对时",
         }
         self._run_job("verify", label[clip.stage], process, saved)
+
+    def motion_root(self):
+        if self.motion is None or "motion" not in self.completed:
+            raise ValueError("请先完成一次动作录制")
+        return self.takes / self.completed["motion"]["id"]
+
+    def still(self, name, index):
+        with self.lock:
+            if name not in NAMES:
+                raise ValueError("未知机位")
+            path = self.motion_root() / name / "motion.mkv"
+        return recorded_frame(path, index)
+
+    def _correct(self, indices):
+        root = self.motion_root()
+        report = correct_frames(root, self.motion, self.review, indices)
+        path = root / datetime.now().strftime("%Y%m%d-%H%M%S-%f.sync.json")
+        with path.open("x", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, allow_nan=False, indent=2)
+        self.review = report
+        self.notice = ""
 
     def _theme(self, theme):
         if theme not in ("system", "light", "dark"):
@@ -150,7 +192,14 @@ class Station:
             op = message.get("op")
             if self.job and op not in ("theme", "exit", "leave"):
                 raise ValueError("请等待当前任务完成")
-            if self.rig.clip and op not in ("theme", "stop", "cancel-recording", "leave", "exit"):
+            if self.rig.clip and op not in (
+                "theme",
+                "stop",
+                "cancel-recording",
+                "leave",
+                "exit",
+                "pulse",
+            ):
                 raise ValueError("录制中，已锁定机位和设置")
             if op == "theme":
                 self._theme(message.get("value"))
@@ -169,6 +218,7 @@ class Station:
                         d for d in self.devices if d.id not in mapping.values()
                     ]
                     save_bindings(mapping, self.devices, self.rig.simulate)
+                    self.rois.clear()
                     self.bindings = mapping
                     self.calibration.reset()
                     self.notice = ""
@@ -177,6 +227,16 @@ class Station:
                     raise
             elif op == "control":
                 self.rig.set(message.get("slot"), message.get("key"), message.get("value"))
+            elif op == "mark":
+                name, point = message.get("slot"), message.get("point")
+                if name not in NAMES or not valid_pixel(point):
+                    raise ValueError("请在有效预览内选择 LED")
+                self.rig.latest(name)
+                self.rois[name] = point
+            elif op == "pulse":
+                self.rig.pulse()
+            elif op == "correct":
+                self._correct(message.get("frames"))
             elif op == "start":
                 self._start(
                     message.get("stage"), message.get("trial", ""), message.get("square_mm")
@@ -304,6 +364,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path in ("/api/board/A3", "/api/board/A1"):
                 self._send(board_svg(floor=path.endswith("A1")).encode(), "image/svg+xml")
+                return
+            if path.startswith("/api/still/"):
+                query = parse_qs(urlsplit(self.path).query)
+                timestamp, image = station.still(
+                    path.removeprefix("/api/still/"), int(query["frame"][0])
+                )
+                self._send(image, "image/jpeg", **{"X-Source-Seconds": timestamp})
                 return
             if path.startswith("/api/preview/") and (name := path[13:]) in NAMES:
                 try:

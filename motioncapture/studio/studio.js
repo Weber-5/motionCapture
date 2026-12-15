@@ -37,6 +37,7 @@ function fail(exc) {
   error = exc instanceof TypeError ? "无法连接本机应用，请检查服务是否正在运行。" : exc.message;
   showNotice();
   if ($("controls").open) $("readback").textContent = error;
+  if ($("timing").open) $("edit-error").textContent = error;
 }
 async function act(op, data = {}) {
   if (active || exited) return false;
@@ -121,7 +122,7 @@ function createTiles(slots) {
     el.querySelector("b").textContent = label;
     tile.picture.setAttribute("aria-label", "选择 "+label);
     tile.adjust.setAttribute("aria-label", label+" 参数");
-    tile.picture.onclick = e => {select(name);};
+    tile.picture.onclick = e => {select(name); markLed(tile,e);};
     tile.zoom.onclick = () => setZoom(name);
     tile.adjust.onclick = () => {select(name); openControls();};
     cameras.set(name,tile);
@@ -405,6 +406,7 @@ function calibrationPanel(info) {
 function go(target) {
   if (state?.recording) return;
   page = target;
+  marking = false;
   if (zoomed()) setZoom(selected);
   error = "";
   render(state);
@@ -493,6 +495,7 @@ function render(info) {
   showControls();
   calibrationPanel(info);
   recordPanel(info);
+  timingPanel(info);
   showNotice();
 }
-poll();
+document.addEventListener("DOMContentLoaded",poll);

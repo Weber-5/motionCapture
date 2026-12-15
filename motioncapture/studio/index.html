@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/studio.css">
   <link rel="icon" href="data:,">
   <script defer src="/studio.js"></script>
+  <script defer src="/timing.js"></script>
 </head>
 <body>
   <header class="top">
@@ -31,6 +32,8 @@
     <strong id="connected">正在检查设备…</strong>
     <span id="device-info"></span>
     <span id="calibrated" hidden>未标定</span>
+    <button id="mark" aria-pressed="false" hidden>标记 LED</button>
+    <button id="pulse" hidden>模拟闪灯</button>
     <span id="storage" hidden></span>
   </section>
   <main id="workspace">
@@ -71,6 +74,7 @@
   <section id="record-status" hidden>
     <span id="record-help" role="status"></span>
     <button id="inspect" hidden>文件详情</button>
+    <button id="review-sync" hidden>对时复核</button>
   </section>
   <footer id="recorder" hidden>
     <span id="record-mode"></span>
@@ -80,6 +84,28 @@
   <dialog id="files">
     <form method="dialog" class="dialog-title"><h2>逐路校验</h2><button aria-label="关闭文件详情">×</button></form>
     <div id="stream-list"></div>
+  </dialog>
+  <dialog id="timing">
+    <form method="dialog" class="dialog-title"><h2>对时复核</h2><button aria-label="关闭对时">×</button></form>
+    <div id="sync-summary"></div>
+    <p>首尾两次事件拟合时钟，中间事件用于独立复核。30 fps 每帧约 33.3 ms，闪灯只能提供帧级对齐。</p>
+    <button id="edit-events">逐帧指定事件</button>
+    <section id="editor" hidden>
+      <p>在四路分别选择同一事件的首个可见帧。首尾至少相隔 2 秒。若标记中间事件，四路均须指定。保留自动检测记录。</p>
+      <div class="row">
+        <select id="still-camera" aria-label="复核机位"></select>
+        <button id="still-prev" aria-label="复核上一帧">上一帧</button>
+        <span id="still-time"></span>
+        <button id="still-next" aria-label="复核下一帧">下一帧</button>
+      </div>
+      <img id="still" alt="当前原片帧">
+      <input id="still-index" type="range" aria-label="原片帧" min="0" value="0">
+      <div class="row" id="event-actions">
+        <button data-event="first">标首帧</button><button data-event="middle">标中间帧</button><button data-event="last">标尾帧</button>
+        <button id="clear-event">清除此机位</button><button id="apply-events" class="primary">应用修正</button>
+      </div>
+      <div id="event-list"></div><p role="alert" id="edit-error"></p>
+    </section>
   </dialog>
   <dialog id="config">
     <form method="dialog" class="dialog-title"><h2>设置</h2><button aria-label="关闭设置">×</button></form>
@@ -100,6 +126,9 @@
       <button class="picture"><img alt="" hidden><span class="placeholder"></span>
         <svg aria-hidden="true" class="overlay" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet">
           <polygon points=""/>
+          <g class="led-cross" visibility="hidden">
+            <circle r="37"/><path d="M-54 0H-22M22 0H54M0-54V-22M0 22V54"/>
+          </g>
         </svg>
       </button>
       <span class="corners" hidden></span>

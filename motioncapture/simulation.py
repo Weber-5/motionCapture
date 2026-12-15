@@ -12,6 +12,7 @@ from .layout import AIM, FPS, SIZE, plan
 
 DEVICES = VIRTUAL
 PERIOD = 1.0 / FPS
+LED_PIXELS = ((315, 240), (1610, 250), (380, 325), (1540, 320))
 TARGET = BOARD.generateImage((1440, 1080))
 SOURCE = np.float32([[0, 0], [1440, 0], [1440, 1080], [0, 1080]])
 CORNERS = np.array([[-0.18, -0.135, 0], [0.18, -0.135, 0], [0.18, 0.135, 0], [-0.18, 0.135, 0]])
@@ -80,6 +81,7 @@ class SimulatedCamera:
         self.floor = board_frame(self.camera.project(CORNERS * [2, -2, 2]))
         self.stage = "floor"
         self._cache_key = None
+        self.pulse = -1.0
 
     def set(self, name, value):
         validate_setting(self.controls, name, value)
@@ -95,9 +97,15 @@ class SimulatedCamera:
         instant = self.origin + self.number * PERIOD
         time.sleep(max(0, instant - time.perf_counter()))
         pose = int(max(0, instant - self.start_time) * 2) if self.stage == "intrinsics" else None
-        key = (self.stage, pose)
+        lit = self.stage == "motion" and 0 <= instant - self.pulse < 0.30
+        key = (self.stage, pose, lit)
         if self._cache_key != key:
             image = self.floor if pose is None else lens_frame(self.camera, pose)
+            if self.stage == "motion":
+                image = np.full_like(self.floor, 130)
+                center = LED_PIXELS[self.index]
+                cv2.circle(image, center, 26, (38, 45, 55), -1)
+                cv2.circle(image, center, 15, (255, 255, 255) if lit else (15, 20, 30), -1)
             self._packet = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
             self._cache_key = key
         self.number += 1

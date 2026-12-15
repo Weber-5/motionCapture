@@ -8,11 +8,13 @@ from time import perf_counter
 
 from .analysis import event_clocks, reconstruct
 from .assets import DEMO, demo_cameras, fetch
-from .calibration import board_svg, calibrate, calibrate_usb, load_rig, recording, save_rig
+from .calibration import board_svg, calibrate, calibrate_usb, load_motion_rig, recording, save_rig
 from .devices import VIRTUAL, discover, inventory, probe, read_bindings, resolve, save_bindings
 from .layout import plan
 from .pose import WholeBody
+from .recording import load_clip
 from .review import write_review
+from .sync import correct_events, parse_events, review_led
 from .video import infer_track
 
 
@@ -63,12 +65,17 @@ def parser():
         action="store_true",
         help="count complete frames in all 2, 3 and 4 camera subsets",
     )
+    scan = commands.add_parser("sync", help="review LED timing for a verified USB motion take")
+    scan.add_argument("folder", type=Path)
+    scan.add_argument("--events", nargs="+", metavar="CAM=FIRST,LAST")
+    scan.add_argument("--output", type=Path, help="new file for the timing evidence")
     motion = commands.add_parser(
         "solve", help="process one motion.mp4, .mov or .mkv per camera folder"
     )
     motion.add_argument("folder", type=Path, help="parent of the camera folders")
     motion.add_argument("--rig", type=Path, default=Path(".local/session.rig.json"))
     sync = motion.add_mutually_exclusive_group(required=True)
+    sync.add_argument("--led", action="store_true", help="align USB videos by their marked LED")
     sync.add_argument(
         "--events",
         metavar="CAM=FIRST,LAST",
@@ -117,33 +124,53 @@ def list_devices(args):
 def _clocks(tracks, events):
     if events is None:
         return [(1, 0)] * len(tracks)
-    parsed = {}
-    for pair in events:
-        key, times = pair.split("=", 1)
-        a, b = map(float, times.split(","))
-        if key in parsed:
-            raise ValueError(f"Duplicate events for {key}")
-        parsed[key] = a, b
+    parsed = parse_events(events)
     if set(parsed) != {tr.camera.name for tr in tracks}:
         raise ValueError("Supply both events for each camera in the rig")
     ordered = [parsed[tr.camera.name] for tr in tracks]
-    for (_, end), track in zip(ordered, tracks):
-        if end > track.time[-1] + 1e-8:
+    for pair, track in zip(ordered, tracks):
+        if len(pair) != 2 or pair[1] > track.time[-1] + 1e-8:
             raise ValueError(f"Second event outside {track.camera.name}")
     return event_clocks(ordered)
+
+
+def _review(args, info):
+    review = review_led(args.folder, info)
+    if args.events:
+        review = correct_events(review, info, parse_events(args.events))
+    if args.command == "sync":
+        text = json.dumps(review, ensure_ascii=False, allow_nan=False, indent=2)
+        if args.output:
+            with args.output.open("x", encoding="utf-8") as f:
+                f.write(text)
+        print(text)
+    if not review["timing"]:
+        raise ValueError(
+            f"LED sync failed: {review['automatic']['errors']}. Use --events or record again."
+        )
+    return review
 
 
 def solve(args):
     destination = args.output or Path("outputs") / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     if destination.exists():
         raise FileExistsError(f"Choose a new output folder. {destination} already exists.")
+    review = None
     if args.command == "demo":
         fetch(include_demo=True, anatomy=args.anatomy)
         cams = demo_cameras()
         paths = [DEMO / "videos" / f"{cam.name}.mp4" for cam in cams]
     else:
-        cams = load_rig(args.rig)
-        paths = [recording(args.folder / cam.name, "motion") for cam in cams]
+        cams, info = load_motion_rig(args.rig, args.folder)
+        if info:
+            if args.synced:
+                raise ValueError("USB recordings require --led or --events, never --synced")
+            review = _review(args, info)
+            paths = [args.folder / cam.name / "motion.mkv" for cam in cams]
+        else:
+            if args.led:
+                raise ValueError("Use --events or --synced for a non-USB import")
+            paths = [recording(args.folder / cam.name, "motion") for cam in cams]
     if args.refine_frames < 0 or (args.refine_frames and len(cams) < 3):
         raise ValueError("Use a nonnegative prefix length, and 3+ cameras for refinement")
     net = WholeBody(device=args.device, flip=args.flip, anatomy=args.anatomy)
@@ -155,10 +182,16 @@ def solve(args):
         tracks.append(infer_track(cam, path, net))
         print(f"{cam.name}  {len(tracks[-1].time)} frames", flush=True)
     t1 = perf_counter()
-    clocks = _clocks(tracks, getattr(args, "events", None))
+    clocks = (
+        review["timing"]["clocks"] if review else _clocks(tracks, getattr(args, "events", None))
+    )
     capture = reconstruct(tracks, clocks, refine_frames=args.refine_frames)
     t2 = perf_counter()
     capture.save(destination)
+    if review:
+        (destination / "timing.json").write_text(
+            json.dumps(review, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8"
+        )
     write_review(capture, destination / "review.html", demo=args.command == "demo")
     if getattr(args, "compare_views", False):
         print(json.dumps(capture.compare_views(), indent=2))
@@ -224,6 +257,8 @@ def main():
                 args.rig.parent.mkdir(exist_ok=True, parents=True)
                 save_rig(args.rig, cameras)
                 print(args.rig)
+            case "sync":
+                _review(args, load_clip(args.folder, "motion"))
             case "demo" | "solve":
                 solve(args)
     except (ValueError, OSError, RuntimeError) as exc:
