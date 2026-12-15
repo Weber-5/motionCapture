@@ -63,13 +63,21 @@ def _fetch(url, dest, digest, *, model_hash=None):
         file.replace(dest)
 
 
-def fetch(include_demo=False):
+def fetch(include_demo=False, anatomy=False):
     for filename, (path, digest, model_hash) in MODELS.items():
         _fetch(
             f"https://download.openmmlab.com/mmpose/v1/projects/{path}",
             MODEL_DIR / filename,
             digest,
             model_hash=model_hash,
+        )
+    if anatomy:
+        # Independently published ONNX conversion of Stanford MIMI's ViTPose-Base.
+        _fetch(
+            "https://huggingface.co/qtpose/synthpose-base-52-onnx/resolve/"
+            "0f2f66f49c32dc01df40e41d1e0374a5039a4dd5/synthpose_base_52.onnx",
+            MODEL_DIR / "synthpose.onnx",
+            "2fba1d2175ab9fb5d8bfd679b65f52f7e8d1a314f5c69c78661b075ab1b2a238",
         )
     if include_demo:
         for file, digest in SAMPLE_SHA.items():

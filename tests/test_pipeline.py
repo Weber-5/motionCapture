@@ -150,6 +150,7 @@ def test_full_pipeline_and_export(scratch):
     cap = reconstruct(tracks, [(1, 0), (1, 0)])
     np.testing.assert_allclose(cap.geometry.xyz, truth, atol=1e-6, equal_nan=True)
     assert cap.coverage()["main_12"]["views_ge_2"] < 1
+    assert cap.compare_views()["complete_12_point_frames"]["cam0+cam1"] == 66
     dest = scratch / "out"
     cap.save(dest)
     with np.load(dest / "capture.npz", allow_pickle=False) as data:

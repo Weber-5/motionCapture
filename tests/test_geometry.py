@@ -61,3 +61,10 @@ def test_coincident_centers_and_inconsistent_views():
 def test_bad_rotation_rejected():
     with pytest.raises(ValueError, match="proper rotation"):
         Camera("x", (800, 600), np.eye(3), np.zeros(5), -np.eye(3), np.ones(3))
+
+
+def test_points_outside_the_sensor_are_not_observations():
+    cams = cameras()[:2]
+    obs = observations(cams, [[1.6, 0.1, 3]])
+    assert not cams[0].usable(obs[0])[0]
+    assert np.isnan(triangulate(cams, obs).xyz).all()

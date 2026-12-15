@@ -55,6 +55,15 @@ class Camera:
             np.ascontiguousarray(pixels, dtype=float).reshape(-1, 1, 2), self.K, self.distortion
         ).reshape(-1, 2)
 
+    def usable(self, observations, min_score=0.3):
+        """A pose prior may predict points beyond the actual image boundary."""
+        xy = observations[..., :2]
+        return (
+            np.isfinite(observations).all(axis=-1)
+            & (observations[..., 2] >= min_score)
+            & ((xy >= 0) & (xy < self.size)).all(axis=-1)
+        )
+
 
 @dataclass
 class Reconstruction:
@@ -105,7 +114,7 @@ def triangulate(cameras, observations, *, min_score=0.3, max_error_px=12.0, min_
     if not (0 < min_score <= 1 and 0 < min_angle_deg <= 90 and 0 < max_error_px < np.inf):
         raise ValueError("Invalid triangulation thresholds")
     n = obs.shape[1]
-    valid = np.isfinite(obs).all(axis=-1) & (obs[..., 2] >= min_score)
+    valid = np.stack([cam.usable(view, min_score) for cam, view in zip(cameras, obs)])
     pixels = np.where(valid[..., None], obs[..., :2], 0.0)
     weights = np.where(valid, np.minimum(obs[..., 2], 1.0), 0.0)
     rows, rays = [], []

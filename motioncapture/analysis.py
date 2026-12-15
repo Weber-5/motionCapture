@@ -2,11 +2,13 @@
 
 import csv
 from dataclasses import dataclass
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
 
 from .geometry import Reconstruction, triangulate
+from .markers import NAMES
 from .refine import leave_one_out, refine_rotations
 from .video import align
 
@@ -66,13 +68,31 @@ class Capture:
 
     def coverage(self):
         count = self.geometry.inliers.sum(axis=0)
+        parts = PARTS.copy()
+        if count.shape[1] > 133:
+            parts["anatomical_35"] = slice(133, 168)
         return {
             part: {
                 f"views_ge_{n}": round(float((count[:, sl] >= n).mean()), 5)
                 for n in range(2, len(self.cameras) + 1)
             }
-            for part, sl in PARTS.items()
+            for part, sl in parts.items()
         }
+
+    def compare_views(self):
+        """Hold calibration fixed and compare main-joint completeness on the unused suffix."""
+        start = self.validation.get("fit_frames", 0)
+        body = self.observations[:, start:, 5:17]
+        output = {"frames": body.shape[1], "complete_12_point_frames": {}}
+        for size in range(2, len(self.cameras) + 1):
+            for indices in combinations(range(len(self.cameras)), size):
+                cams = [self.cameras[i] for i in indices]
+                obs = body[list(indices)].reshape(size, -1, 3)
+                result = triangulate(cams, obs)
+                ok = result.inliers.sum(axis=0).reshape(-1, 12) >= 2
+                names = "+".join(c.name for c in cams)
+                output["complete_12_point_frames"][names] = int(ok.all(axis=1).sum())
+        return output
 
     def save(self, folder: Path):
         folder.mkdir(parents=True, exist_ok=False)
@@ -85,7 +105,9 @@ class Capture:
             inliers=g.inliers,
             rms_px=g.rms_px,
             angle_deg=g.angle_deg,
+            additional_marker_names=np.asarray(NAMES if g.xyz.shape[1] > 133 else [], dtype=str),
             camera_names=[c.name for c in self.cameras],
+            camera_size_wh=[c.size for c in self.cameras],
             K=[c.K for c in self.cameras],
             R=[c.R for c in self.cameras],
             t_m=[c.t for c in self.cameras],
@@ -96,15 +118,22 @@ class Capture:
             out.writerow(["time_s", *(name + "_bend_deg" for name in JOINTS)])
             for row in zip(self.time, *self.bends.values()):
                 out.writerow([format(x, ".7g") if np.isfinite(x) else "" for x in row])
+        self._write_points(folder / "landmarks.csv", "coco_wholebody_id", range(133), 0)
+        if g.xyz.shape[1] > 133:
+            self._write_points(folder / "markers.csv", "synthpose_marker", NAMES, 133)
+
+    def _write_points(self, path, column, names, start):
+        g = self.geometry
         count = g.inliers.sum(axis=0)
-        with (folder / "landmarks.csv").open("w", newline="", encoding="utf-8") as f:
+        with path.open("w", newline="", encoding="utf-8") as f:
             out = csv.writer(f)
-            out.writerow(["time_s", "coco_wholebody_id", "x_m", "y_m", "z_m", "views", "rms_px"])
+            out.writerow(["time_s", column, "x_m", "y_m", "z_m", "views", "rms_px"])
             for i, t in enumerate(self.time):
-                for j, point in enumerate(g.xyz[i]):
+                for j, name in enumerate(names, start):
+                    point = g.xyz[i, j]
                     coords = [format(x, ".7g") if np.isfinite(x) else "" for x in point]
                     rms = format(g.rms_px[i, j], ".5g") if count[i, j] else ""
-                    out.writerow([format(t, ".8g"), j, *coords, count[i, j], rms])
+                    out.writerow([format(t, ".8g"), name, *coords, count[i, j], rms])
 
 
 def _refine(cameras, obs, prefix):

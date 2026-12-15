@@ -39,6 +39,11 @@ def parser():
     demo = commands.add_parser(
         "demo", help="run the verified 4-view Pose2Sim demo, fetch if missing"
     )
+    demo.add_argument(
+        "--compare-views",
+        action="store_true",
+        help="count complete frames in all 2, 3 and 4 camera subsets",
+    )
     motion = commands.add_parser(
         "solve", help="process one motion.mp4, .mov or .mkv per camera folder"
     )
@@ -54,6 +59,8 @@ def parser():
     sync.add_argument(
         "--synced", action="store_true", help="videos already have a common start and rate"
     )
+    for mode in (download, demo, motion):
+        mode.add_argument("--anatomy", action="store_true", help="include 35 SynthPose landmarks")
     for mode in (demo, motion):
         mode.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
         mode.add_argument("--flip", action="store_true", help="also run mirrored pose crops")
@@ -91,14 +98,17 @@ def solve(args):
     if destination.exists():
         raise FileExistsError(f"Choose a new output folder. {destination} already exists.")
     if args.command == "demo":
-        fetch(include_demo=True)
+        fetch(include_demo=True, anatomy=args.anatomy)
         cams = demo_cameras()
         paths = [DEMO / "videos" / f"{cam.name}.mp4" for cam in cams]
     else:
         cams = load_rig(args.rig)
         paths = [recording(args.folder / cam.name, "motion") for cam in cams]
-    net = WholeBody(device=args.device, flip=args.flip)
-    print(f"{net.provider} | YOLOX-tiny + RTMW-L | flip={args.flip}", flush=True)
+    if args.refine_frames < 0 or (args.refine_frames and len(cams) < 3):
+        raise ValueError("Use a nonnegative prefix length, and 3+ cameras for refinement")
+    net = WholeBody(device=args.device, flip=args.flip, anatomy=args.anatomy)
+    extra = " + SynthPose-B" if args.anatomy else ""
+    print(f"{net.provider} | YOLOX-tiny + RTMW-L{extra} | flip={args.flip}", flush=True)
     start = perf_counter()
     tracks = []
     for cam, path in zip(cams, paths):
@@ -109,6 +119,8 @@ def solve(args):
     capture = reconstruct(tracks, clocks, refine_frames=args.refine_frames)
     t2 = perf_counter()
     capture.save(destination)
+    if getattr(args, "compare_views", False):
+        print(json.dumps(capture.compare_views(), indent=2))
     print(
         json.dumps(
             {
@@ -130,7 +142,7 @@ def main():
     try:
         match args.command:
             case "fetch":
-                fetch(args.demo)
+                fetch(args.demo, args.anatomy)
             case "board":
                 args.output = args.output or Path(
                     ".local/floor.svg" if args.floor else ".local/board.svg"

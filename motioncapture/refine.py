@@ -19,7 +19,7 @@ def _pairs(cameras, observations):
     for cam, obs in zip(cameras, observations):
         xy = cam.normalized(obs[:, :2])
         rays.append(np.column_stack((xy, np.ones(len(obs)))))
-    valid = (observations[..., 2] >= 0.3) & np.isfinite(observations).all(axis=-1)
+    valid = np.stack([c.usable(view) for c, view in zip(cameras, observations)])
     for i, j in combinations(range(len(cameras)), 2):
         common = valid[i] & valid[j]
         base = cameras[j].center - cameras[i].center
@@ -85,12 +85,7 @@ def leave_one_out(cameras, observations):
         train = [j for j in range(len(cameras)) if j != i]
         xyz = triangulate([cameras[j] for j in train], observations[train]).xyz
         target = observations[i]
-        ok = (
-            (target[:, 2] >= 0.3)
-            & np.isfinite(target).all(axis=1)
-            & np.isfinite(xyz).all(axis=1)
-            & (xyz @ cam.R[2] + cam.t[2] > 1e-6)
-        )
+        ok = cam.usable(target) & np.isfinite(xyz).all(axis=1) & (xyz @ cam.R[2] + cam.t[2] > 1e-6)
         if ok.any():
             diff = cam.project(xyz[ok]) - target[ok, :2]
             errors[i, ok] = np.linalg.norm(diff, axis=1)

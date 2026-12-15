@@ -7,6 +7,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .markers import NAMES, decode_markers
+
 MODEL_DIR = Path(".local/models")
 # COCO-WholeBody order: 17 body, 6 foot, 68 face, two sets of 21 hand points.
 _FACE_MIRROR = [
@@ -100,16 +102,18 @@ def _cuda_on_windows():
     return [os.add_dll_directory(str(p)) for p in paths if p.is_dir()]
 
 
-def _crop(image, box):
+def _crop(image, box, *, anatomy=False):
     x1, y1, x2, y2 = box
     center = np.array([(x1 + x2) / 2, (y1 + y2) / 2])
-    size = np.array([288, 384])
+    size = np.array([192, 256] if anatomy else [288, 384])
     factor = 1.25 * max((x2 - x1) / size[0], (y2 - y1) / size[1])
-    origin = center - factor * size / 2
-    transform = np.column_stack((np.eye(2), -origin)) / factor
-    patch = cv2.warpAffine(image, transform, (288, 384), flags=cv2.INTER_LINEAR)
+    span = factor * size
+    origin = center - span / 2
+    transform = np.column_stack((np.eye(2), -origin))
+    transform *= ((size - int(anatomy)) / span)[:, None]
+    patch = cv2.warpAffine(image, transform, tuple(size), flags=cv2.INTER_LINEAR)
     tensor = (patch[:, :, ::-1].astype(np.float32) - _MEAN) / _STD
-    return tensor.transpose(2, 0, 1), origin, factor
+    return tensor.transpose(2, 0, 1), origin, span
 
 
 def _peak(logits):
@@ -141,7 +145,7 @@ def decode_simcc(x, y, flip):
 
 
 class WholeBody:
-    def __init__(self, device="cuda", *, flip=False, directory=MODEL_DIR):
+    def __init__(self, device="cuda", *, flip=False, anatomy=False, directory=MODEL_DIR):
         if device not in ("cpu", "cuda"):
             raise ValueError("Choose cpu or cuda")
         self.flip = flip
@@ -174,6 +178,7 @@ class WholeBody:
 
         self.detector = load("det.onnx")
         self.pose = load("pose.onnx")
+        self.anatomy = load("synthpose.onnx") if anatomy else None
 
     def _box(self, image):
         h, w = image.shape[:2]
@@ -193,21 +198,31 @@ class WholeBody:
         return found[choice, :4] * np.array([w / width, h / height] * 2)
 
     def __call__(self, images):
-        result = np.full((len(images), 133, 3), np.nan, dtype=np.float32)
-        crops, indices = [], []
+        count = 133 + (len(NAMES) if self.anatomy else 0)
+        result = np.full((len(images), count, 3), np.nan, dtype=np.float32)
+        crops, indices, marker_crops = [], [], []
         for index, image in enumerate(images):
             box = self._box(image)
             if box is not None:
                 indices.append(index)
                 crops.append(_crop(image, box))
+                if self.anatomy:
+                    marker_crops.append(_crop(image, box, anatomy=True))
         if not crops:
             return result
-        tensors, origins, scales = zip(*crops)
+        tensors, origins, spans = zip(*crops)
         batch = np.ascontiguousarray(tensors, dtype=np.float32)
         if self.flip:
             batch = np.concatenate([batch, batch[..., ::-1]])
         x, y = self.pose.run(["simcc_x", "simcc_y"], {"input": batch})
         xy, scores = decode_simcc(x, y, self.flip)
-        result[indices, :, :2] = xy * np.array(scales)[:, None, None] + np.array(origins)[:, None]
-        result[indices, :, 2] = scores
+        result[indices, :133, :2] = (
+            xy * (np.array(spans)[:, None, :] / [288, 384]) + np.array(origins)[:, None]
+        )
+        result[indices, :133, 2] = scores
+        if self.anatomy:
+            crops, origins, spans = zip(*marker_crops)
+            inputs = {"pixel_values": np.ascontiguousarray(crops, dtype=np.float32)}
+            (maps,) = self.anatomy.run(["heatmaps"], inputs)
+            result[indices, 133:] = decode_markers(maps, origins, spans)
         return result
