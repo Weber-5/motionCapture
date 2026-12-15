@@ -1,4 +1,6 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import av
 import cv2
@@ -6,7 +8,7 @@ import numpy as np
 import pytest
 
 from motioncapture.layout import NAMES
-from motioncapture.recording import Clip, load_clip
+from motioncapture.recording import INCOMPLETE, MANIFEST, Clip, load_clip, storage
 from motioncapture.video import frames
 
 
@@ -74,3 +76,89 @@ def test_bad_timestamps_or_missing_video_refuses_processing(scratch):
     )
     with pytest.raises(ValueError, match="timestamps"):
         load_clip(dest, "motion")
+
+
+def write_packets(clip, times):
+    packet = jpg(88)
+    for name in NAMES:
+        for t in times:
+            clip.push(name, t + 100, t + 200, packet)
+
+
+def test_exact_rate_large_gap_and_tamper_detection(scratch):
+    modes = {key: {"format": "MJPEG", "size": [1920, 1080], "rate": [30000, 1001]} for key in NAMES}
+    root = scratch / "ntsc"
+    with Clip(root, "motion", dict(zip(NAMES, "abcd")), modes=modes) as clip:
+        write_packets(clip, [0, 33_366_667, 166_833_333])
+        assert not (root / MANIFEST).exists()
+        assert (root / INCOMPLETE).is_file()
+    report = load_clip(root, "motion", decode=True)
+    assert not (root / INCOMPLETE).exists()
+    assert report["modes"] == modes
+    s = report["streams"]["cam04"]
+    assert s["estimated_missing"] == 3 and s["gaps"] == 1
+    assert s["source_start_ns"] == 100 and s["host_end_ns"] == 166_833_533
+    path = root / "cam04" / "motion.mkv"
+    with path.open("r+b") as stream:
+        stream.truncate(path.stat().st_size // 2)
+    with pytest.raises(ValueError, match="cam04.*Truncated"):
+        load_clip(root, "motion")
+
+
+@pytest.mark.parametrize("case", ["resized", "missing", "host_repeat", "write", "close", "verify"])
+def test_failed_recording_never_publishes_success(scratch, monkeypatch, case):
+    from motioncapture import recording
+
+    root = scratch / "bad"
+
+    def io_error(*args, **kwargs):
+        raise OSError("disk full")
+
+    with (
+        pytest.raises((ValueError, OSError, RuntimeError)),
+        Clip(root, "motion", dict(zip(NAMES, "abcd"))) as clip,
+    ):
+        if case == "missing":
+            clip.push("cam01", 0, 0, jpg())
+        else:
+            write_packets(clip, [0, 33_333_333])
+            if case == "resized":
+                clip.push("cam03", 66_666_666, 66_666_666, jpg(size=(1280, 720)))
+            if case == "host_repeat":
+                clip.push("cam02", 66_666_666, 33_333_533, jpg())
+            if case == "write":
+                monkeypatch.setattr(clip.writers["cam03"], "push", io_error)
+                clip.submit("cam03", 66_666_666, 66_666_666, jpg())
+            if case == "close":
+                clip.stack.callback(io_error)
+            if case == "verify":
+                monkeypatch.setattr(recording, "_validate_stream", io_error)
+    assert not (root / MANIFEST).exists()
+    reason = json.loads((root / INCOMPLETE).read_text("utf-8"))["reason"]
+    assert reason and any(root.glob("*/motion.timestamps.csv"))
+    if case in {"write", "close", "verify"}:
+        assert "disk full" in reason
+
+
+def test_insufficient_storage_stops_before_creating_take(scratch, monkeypatch):
+    from time import monotonic, sleep
+
+    from motioncapture import recording
+    from motioncapture.rig import Rig
+
+    monkeypatch.setattr(
+        recording.shutil, "disk_usage", lambda p: SimpleNamespace(free=recording.RESERVE + 200)
+    )
+    assert storage(scratch, 100)["remaining_s"] == 2 and not storage(scratch, 100)["enough"]
+    rig = Rig(simulate=True)
+    try:
+        rig.connect(dict(zip(NAMES, [d.id for d in rig.enumerate()])))
+        end = monotonic() + 5
+        while not rig.capacity(scratch)["bytes_per_second"]:
+            assert monotonic() < end
+            sleep(0.03)
+        with pytest.raises(ValueError, match="空间不足"):
+            rig.start(scratch / "unwritten", "motion")
+        assert not (scratch / "unwritten").exists()
+    finally:
+        rig.close()

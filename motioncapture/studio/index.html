@@ -15,6 +15,7 @@
       MotionCapture <small id="simulation" hidden>模拟</small></div>
     <nav aria-label="工作区" class="segmented">
       <button data-page="equipment" aria-pressed="true">设备与标定</button>
+      <button data-page="record" aria-pressed="false">录制与解析</button>
     </nav>
     <div class="tools">
       <div class="segmented" aria-label="外观">
@@ -26,8 +27,11 @@
   </header>
   <div id="notice" role="alert" hidden></div>
   <section class="strip" id="strip">
+    <input type="text" id="trial" maxlength="50" aria-label="试次" value="动作 01" hidden>
     <strong id="connected">正在检查设备…</strong>
     <span id="device-info"></span>
+    <span id="calibrated" hidden>未标定</span>
+    <span id="storage" hidden></span>
   </section>
   <main id="workspace">
     <div id="grid" aria-label="相机预览"></div>
@@ -46,6 +50,19 @@
       </section>
     </aside>
   </main>
+  <section id="record-status" hidden>
+    <span id="record-help" role="status"></span>
+    <button id="inspect" hidden>文件详情</button>
+  </section>
+  <footer id="recorder" hidden>
+    <span id="record-mode"></span>
+    <button id="record" disabled><i></i><b>开始录制</b></button>
+    <div id="clock"><button id="cancel-take" hidden>取消录制</button><time id="elapsed">00:00:00</time></div>
+  </footer>
+  <dialog id="files">
+    <form method="dialog" class="dialog-title"><h2>逐路校验</h2><button aria-label="关闭文件详情">×</button></form>
+    <div id="stream-list"></div>
+  </dialog>
   <dialog id="config">
     <form method="dialog" class="dialog-title"><h2>设置</h2><button aria-label="关闭设置">×</button></form>
     <p id="planned"></p>

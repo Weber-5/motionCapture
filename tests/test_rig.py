@@ -112,3 +112,43 @@ def test_open_error_releases_earlier_cameras(monkeypatch):
     with pytest.raises(OSError, match="denied"):
         rig.connect(dict(zip(NAMES, [d.id for d in rig.enumerate()])))
     assert closed == [0] and not rig.views
+
+
+@pytest.mark.parametrize("fault", ["unplug", "write", "cancel", "close"])
+def test_faults_block_publication_and_allow_new_take(scratch, monkeypatch, fault):
+    from motioncapture.recording import INCOMPLETE, MANIFEST
+
+    def fail(*_):
+        raise OSError("cam03 disconnected" if fault == "unplug" else "disk full")
+
+    rig = Rig(simulate=True)
+    ids = dict(zip(NAMES, [d.id for d in rig.enumerate()]))
+    trial = scratch / "interrupted"
+    try:
+        rig.connect(ids)
+        wait_for(lambda: rig.status()["ready"])
+        rig.start(trial, "motion")
+        wait_for(lambda: min(v["recorded"] for v in rig.status()["views"].values()) >= 3)
+        if fault == "unplug":
+            monkeypatch.setattr(rig.views["cam03"].source, "read", fail)
+        elif fault == "write":
+            monkeypatch.setattr(rig.clip.writers["cam03"], "push", fail)
+        elif fault == "cancel":
+            rig.cancel()
+        else:
+            rig.close()
+        wait_for(lambda: not rig.status()["recording"])
+        rig.close()
+        assert not (trial / MANIFEST).is_file()
+        evidence = (trial / INCOMPLETE).read_bytes()
+        if fault in ("write", "unplug"):
+            assert b"cam03" in evidence
+        rig.connect(ids)
+        wait_for(lambda: rig.status()["ready"])
+        rig.start(scratch / "retry", "motion")
+        wait_for(lambda: min(v["recorded"] for v in rig.status()["views"].values()) >= 3)
+        rig.stop()
+        assert (scratch / "retry" / MANIFEST).is_file()
+        assert (trial / INCOMPLETE).read_bytes() == evidence
+    finally:
+        rig.close()

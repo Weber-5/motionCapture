@@ -47,6 +47,7 @@ outputs/
 *.osim
 *.qca.txt
 *.capture.json
+*.capture.json.part
 *.rig.json
 *.bindings.json
 *.timestamps.csv

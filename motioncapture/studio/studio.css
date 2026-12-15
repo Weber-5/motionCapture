@@ -89,6 +89,22 @@ dialog::backdrop { background: #0e162f55 }
 #control-fields input { width: 7em }
 #readback { color: var(--warn); font-size: .9rem }
 details { margin-top: 1em; font-size: .9rem; color: var(--muted) }
+#trial { width: 14em }
+#storage { margin-left: auto; font-variant-numeric: tabular-nums; font-size: .95rem }
+#calibrated { color: var(--muted); border-left: 1px solid var(--line); padding-left: .85em }
+#record-status { display: flex; gap: .75rem; justify-content: center; align-items: center; padding: .3rem var(--padding) .6rem; font-size: .92rem; color: var(--muted) }
+#record-help { overflow-wrap: anywhere }
+#recorder { display: grid; align-items: center; grid-template-columns: 1fr auto 1fr; gap: 1em; border-top: 1px solid var(--line); padding: .85rem 1.5rem; background: var(--panel) }
+#record-mode { font-variant-numeric: tabular-nums }
+#record { background: linear-gradient(#fb474b,#e52533); border: none; color: white; min-width: 11.5em; border-radius: 3em; display: inline-flex; align-items: center; justify-content: center; gap: .7em; font-size: 1.28rem; padding: .55em 1.2em }
+#record:not(:disabled):hover { color: white; background: #cc1925 }
+#record i { border: .14em solid white; height: 1.2em; width: 1.2em; border-radius: 50% }
+#record.recording i { background: white; border-radius: .2em; width: .9em; height: .9em }
+#clock { display: flex; align-items: center; gap: 1em; justify-content: flex-end }
+#elapsed { font-size: 1.5rem; font-weight: 600; font-variant-numeric: tabular-nums }
+body.recording #elapsed, body.recording #record-help, #storage.low { color: var(--danger) }
+body.recording #elapsed::before { content: '●'; padding-right: .4em; font-size: .82em }
+#stream-list { font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
 @media (max-width: 950px) {
   .top { flex-wrap: wrap; height: auto; gap: .5em; padding-block: .5em }
   nav { position: static; order: 3; width: 100%; transform: none }
@@ -102,4 +118,10 @@ details { margin-top: 1em; font-size: .9rem; color: var(--muted) }
   .badge { font-size: .73rem; left: .3rem; top: .3rem; padding-inline: .35em }
   .zoom { top: auto; bottom: .4rem; right: .4rem }
   .adjust { left: .4rem; right: auto; bottom: .4rem }
+  .strip { flex-wrap: wrap; gap: .4rem }
+  #recorder { display: flex; justify-content: space-between; flex-wrap: wrap; padding: .6rem; gap: .4rem }
+  #record-mode { flex-basis: 100%; font-size: .9rem }
+  #record { font-size: 1rem; min-width: 9rem }
+  #elapsed { font-size: 1.1rem }
+  #clock { gap: .4em; flex-wrap: wrap-reverse }
 }

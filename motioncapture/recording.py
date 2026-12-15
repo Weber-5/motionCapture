@@ -1,159 +1,365 @@
-"""Write camera MJPEG packets unchanged. A manifest commits a complete, named take."""
+"""Remux untouched MJPEG packets and publish only closed, independently verified takes."""
 
 import json
-from contextlib import ExitStack
+import os
+import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, suppress
 from fractions import Fraction
+from hashlib import file_digest, sha256
 from pathlib import Path
+from queue import Full, Queue
 
 import av
 import cv2
 import numpy as np
 
+from .devices import STANDARD_MODE, supported
 from .layout import FPS, NAMES, SIZE
 
 STAGES = ("intrinsics", "floor", "motion")
 MANIFEST = "usb.capture.json"
+INCOMPLETE = "usb.incomplete.json"
 NS = 1_000_000_000
+RESERVE = 256 * 1024**2
+
+
+def storage(path, bytes_per_second):
+    """Reserve space for container indexes, host activity and an orderly close."""
+    path = Path(path).resolve()
+    while not path.exists():
+        path = path.parent
+    free = shutil.disk_usage(path).free
+    rate = max(0, round(bytes_per_second))
+    usable = max(0, free - RESERVE)
+    return {
+        "free_bytes": free,
+        "bytes_per_second": rate,
+        "remaining_s": usable // rate if rate else None,
+        "enough": usable > max(1, rate * 5),
+    }
+
+
+def _times(path):
+    sidecar = path.with_suffix(".timestamps.csv")
+    with sidecar.open(encoding="ascii") as f:
+        if f.readline().strip() != "source_ns,host_ns":
+            raise ValueError("Invalid timestamps header")
+        ns = np.loadtxt(f, delimiter=",", dtype=np.int64, ndmin=2, comments=None)
+    if len(ns) < 2 or ns.shape[1] != 2 or np.any(np.diff(ns, axis=0) <= 0):
+        raise ValueError(f"Invalid or non-increasing timestamps for {path.parent.name}")
+    return ns
+
+
+def precise_times(path):
+    """Matroska PTS are rounded to ms. Keep the camera clock for interpolation."""
+    if not path.with_suffix(".timestamps.csv").exists():
+        return None
+    ns = _times(path)
+    return (ns[:, 0] - ns[0, 0]) / NS
+
+
+def _stats(ns, rate):
+    duration = int(ns[-1, 0] - ns[0, 0]) / NS
+    intervals = np.diff(ns[:, 0])
+    cycles = intervals.astype(float) * float(rate) / NS
+    gaps = cycles > 1.6
+    return {
+        "frames": len(ns),
+        "duration_s": duration,
+        "fps": round((len(ns) - 1) / duration, 3),
+        "gaps": int(gaps.sum()),
+        "estimated_missing": int((np.rint(cycles[gaps]) - 1).sum()),
+        "max_gap_ms": round(float(intervals.max()) / 1e6, 3),
+        "source_start_ns": int(ns[0, 0]),
+        "source_end_ns": int(ns[-1, 0]),
+        "host_start_ns": int(ns[0, 1]),
+        "host_end_ns": int(ns[-1, 1]),
+    }
+
+
+def _sha(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
 
 
 class _Writer:
-    def __init__(self, folder, stage, stack):
+    def __init__(self, folder, stage, stack, mode):
         folder.mkdir()
-        path = folder / f"{stage}.mkv"
+        self.name = folder.name
+        self.rate = Fraction(*mode["rate"])
+        self.path = folder / f"{stage}.mkv"
         self.timing = stack.enter_context(
-            path.with_suffix(".timestamps.csv").open("x", encoding="ascii")
+            self.path.with_suffix(".timestamps.csv").open("x", encoding="ascii", newline="")
         )
         self.timing.write("source_ns,host_ns\n")
-        self.file = stack.enter_context(av.open(str(path), mode="w", format="matroska"))
-        self.stream = self.file.add_stream("mjpeg", rate=FPS)
+        self.file = stack.enter_context(av.open(str(self.path), mode="w", format="matroska"))
+        self.stream = self.file.add_stream("mjpeg", rate=self.rate)
         self.stream.width, self.stream.height = SIZE
         self.stream.pix_fmt = "yuvj422p"
         self.stream.time_base = Fraction(1, 1000)
-        self.count = self.gaps = self.max_gap = self.nbytes = 0
+        self.count = self.nbytes = 0
+        self.hash = sha256()
+        self.stamps = []
 
     def push(self, source_ns, host_ns, jpeg):
+        if not jpeg.startswith(b"\xff\xd8") or not jpeg.endswith(b"\xff\xd9"):
+            raise ValueError(f"{self.name}: incomplete JPEG packet")
         if not self.count:
             image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
             if image is None or image.shape[1::-1] != SIZE:
-                raise ValueError("Expected a 1920x1080 MJPEG stream")
-            self.first, self.host_start = source_ns, host_ns
-        else:
-            delta = source_ns - self.last
-            if delta < NS // 1000 or host_ns < self.host_end:
-                raise ValueError("Invalid or non-increasing camera timestamps")
-            self.max_gap = max(self.max_gap, delta)
-            self.gaps += int(delta > 1.6 * NS / FPS)
+                raise ValueError(f"{self.name}: expected a 1920x1080 MJPEG stream")
+        elif source_ns - self.stamps[-1][0] < NS // 1000 or host_ns <= self.stamps[-1][1]:
+            raise ValueError(f"{self.name}: Invalid or non-increasing camera timestamps")
         packet = av.Packet(jpeg)
         packet.stream = self.stream
         packet.time_base = Fraction(1, NS)
-        packet.pts = packet.dts = source_ns - self.first
-        packet.duration = round(NS / FPS)
+        packet.pts = packet.dts = source_ns - (self.stamps[0][0] if self.count else source_ns)
+        packet.duration = round(NS / self.rate)
         self.file.mux(packet)
         self.timing.write(f"{source_ns},{host_ns}\n")
-        self.last, self.host_end = source_ns, host_ns
+        self.stamps.append((source_ns, host_ns))
+        self.hash.update(jpeg)
         self.count += 1
         self.nbytes += len(jpeg)
 
     def report(self):
         if self.count < 2:
-            raise ValueError("Too few frames in one or more streams. Take is incomplete.")
-        duration = (self.last - self.first) / NS
+            raise ValueError(f"{self.name}: Too few frames. Take is incomplete.")
+        stamps = np.asarray(self.stamps, dtype=np.int64)
+        if not np.array_equal(_times(self.path), stamps):
+            raise ValueError(f"{self.name}: timestamps changed while writing")
         return {
-            "frames": self.count,
-            "duration_s": duration,
-            "fps": round((self.count - 1) / duration, 3),
-            "gaps": self.gaps,
-            "max_gap_ms": round(self.max_gap / 1e6, 3),
-            "host_start_ns": self.host_start,
-            "host_end_ns": self.host_end,
+            **_stats(stamps, self.rate),
             "bytes": self.nbytes,
+            "video_bytes": self.path.stat().st_size,
+            "packets_sha256": self.hash.hexdigest(),
+            "timestamps_sha256": _sha(self.path.with_suffix(".timestamps.csv")),
         }
 
 
-class Clip:
-    """One writer per named camera. Stop all producers before leaving the context."""
+def _validate_stream(root, info, name, *, decode):
+    """Check packet identity, exact PTS and media properties against the closed sidecar."""
+    path = root / name / (info["stage"] + ".mkv")
+    sidecar = path.with_suffix(".timestamps.csv")
+    if not path.is_file() or not sidecar.is_file():
+        raise ValueError(f"Incomplete {info['stage']} files for {name}")
+    entry = info["streams"][name]
+    try:
+        ns = _times(path)
+        stats = _stats(ns, Fraction(*info["modes"][name]["rate"]))
+        if (
+            any(entry.get(k) != v for k, v in stats.items())
+            or _sha(sidecar) != entry["timestamps_sha256"]
+        ):
+            raise ValueError("Missing or mismatched timestamps")
+        if path.stat().st_size != entry["video_bytes"]:
+            raise ValueError("Truncated or modified video")
+        count = nbytes = 0
+        digest = sha256()
+        with av.open(str(path)) as stream:
+            if len(stream.streams.video) != 1 or len(stream.streams) != 1:
+                raise ValueError("Expected one video-only stream")
+            video = stream.streams.video[0]
+            codec = video.codec_context
+            if codec.name != "mjpeg" or (codec.width, codec.height) != SIZE:
+                raise ValueError("Expected MJPEG 1920x1080")
+            codec.options = {"err_detect": "explode"}
+            for packet in stream.demux(video):
+                if not packet.size:
+                    continue
+                if packet.is_corrupt or packet.pts is None or count >= len(ns):
+                    raise ValueError("Invalid packet or missing timestamp")
+                expected = (ns[count, 0] - ns[0, 0]) / NS
+                if abs(float(packet.pts * packet.time_base) - expected) > 0.00051:
+                    raise ValueError(f"Video PTS and timestamps disagree at frame {count}")
+                if decode:
+                    frames = packet.decode()
+                    if (
+                        len(frames) != 1
+                        or frames[0].is_corrupt
+                        or (frames[0].width, frames[0].height) != SIZE
+                    ):
+                        raise ValueError(f"Damaged or resized frame {count}")
+                digest.update(packet)
+                nbytes += packet.size
+                count += 1
+        if (
+            count != len(ns)
+            or nbytes != entry["bytes"]
+            or digest.hexdigest() != entry["packets_sha256"]
+        ):
+            raise ValueError("Truncated or altered MJPEG stream")
+    except (ValueError, OSError, av.FFmpegError, KeyError, TypeError) as exc:
+        raise ValueError(f"{name}: {exc}") from exc
 
-    def __init__(self, root, stage, devices, *, simulated=False, controls=None, rois=None):
+
+def _verify(root, info, *, decode):
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="verify-mjpeg") as pool:
+        jobs = [pool.submit(_validate_stream, root, info, name, decode=decode) for name in NAMES]
+        for job in jobs:
+            job.result()
+
+
+def _valid_devices(devices):
+    return (
+        isinstance(devices, dict)
+        and set(devices) == set(NAMES)
+        and all(isinstance(d, str) and d for d in devices.values())
+        and len(set(devices.values())) == len(NAMES)
+    )
+
+
+def _valid_modes(modes):
+    return (
+        isinstance(modes, dict)
+        and set(modes) == set(NAMES)
+        and all(isinstance(m, dict) and supported(m) for m in modes.values())
+    )
+
+
+class Clip:
+    """A private new directory per take. Only the final atomic rename signals success."""
+
+    def __init__(
+        self,
+        root,
+        stage,
+        devices,
+        *,
+        simulated=False,
+        controls=None,
+        rois=None,
+        modes=None,
+        trial=None,
+    ):
         if stage not in STAGES:
             raise ValueError("Unknown recording stage")
-        if (
-            set(devices) != set(NAMES)
-            or any(not d for d in devices.values())
-            or len(set(devices.values())) != len(NAMES)
-        ):
+        if not _valid_devices(devices):
             raise ValueError("Bind four distinct USB devices to cam01 through cam04")
+        modes = dict.fromkeys(NAMES, STANDARD_MODE) if modes is None else modes
+        if not _valid_modes(modes) or type(simulated) is not bool:
+            raise ValueError("Expected four measured MJPEG 1920x1080 modes at 30 fps")
         self.root, self.stage = Path(root), stage
         self.info = {
-            "schema": 1,
+            "schema": 2,
             "stage": stage,
             "devices": dict(devices),
             "simulated": simulated,
             "format": "MJPEG",
             "size": list(SIZE),
             "fps": FPS,
+            "modes": modes,
+            "audio": False,
             "controls": controls or {},
             "led_rois": rois or {},
+            "trial": trial,
+            "time_unit": "ns",
+            "source_clock": "Media Foundation sample time" if not simulated else "simulation",
+            "host_clock": "QPC arrival",
         }
+        self.error = None
+        self.queue = Queue(maxsize=128)
+        self.worker = None
+
+    def _incomplete(self, reason):
+        # Best effort on a full disk. Absence of the success manifest always blocks import.
+        with suppress(OSError):
+            (self.root / INCOMPLETE).write_text(
+                json.dumps({**self.info, "reason": str(reason)}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
 
     def __enter__(self):
         self.root.mkdir(parents=True, exist_ok=False)
-        with ExitStack() as stack:
-            self.writers = {n: _Writer(self.root / n, self.stage, stack) for n in NAMES}
-            self.stack = stack.pop_all()
-        return self
+        self._incomplete("Recording interrupted before verification")
+        try:
+            with ExitStack() as stack:
+                self.writers = {
+                    n: _Writer(self.root / n, self.stage, stack, self.info["modes"][n])
+                    for n in NAMES
+                }
+                self.stack = stack.pop_all()
+            return self
+        except Exception as exc:
+            self._incomplete(exc)
+            raise
 
     def push(self, name, source_ns, host_ns, jpeg):
         self.writers[name].push(source_ns, host_ns, jpeg)
 
+    def _consume(self):
+        while (record := self.queue.get()) is not None:
+            if self.error is None:
+                try:
+                    self.push(*record)
+                except Exception as exc:  # noqa: BLE001 - forward the original disk or codec failure
+                    self.error = RuntimeError(f"{record[0]}: recording write failed: {exc}")
+
+    def submit(self, name, source_ns, host_ns, jpeg):
+        """The camera pump never waits for slow disk I/O or silently drops a frame."""
+        if self.worker is None:
+            self.worker = threading.Thread(target=self._consume, daemon=True, name="MJPEG writer")
+            self.worker.start()
+        if self.error:
+            raise self.error
+        try:
+            self.queue.put_nowait((name, source_ns, host_ns, jpeg))
+        except Full as exc:
+            self.error = RuntimeError(f"{name}: recording queue full. Check disk speed.")
+            raise self.error from exc
+
     def __exit__(self, exc_type, exc, tb):
-        self.stack.close()
-        if exc_type is None:
+        try:
+            if self.worker is not None:
+                self.queue.put(None)
+                self.worker.join()
+            self.stack.close()
+            if exc is not None:
+                self._incomplete(exc)
+                return
+            if self.error:
+                raise self.error
             self.info["streams"] = {n: w.report() for n, w in self.writers.items()}
-            with (self.root / MANIFEST).open("x", encoding="utf-8") as f:
-                json.dump(self.info, f, indent=2, allow_nan=False)
+            _verify(self.root, self.info, decode=True)
+            pending = self.root / (MANIFEST + ".part")
+            with pending.open("x", encoding="utf-8") as f:
+                json.dump(self.info, f, ensure_ascii=False, indent=2, allow_nan=False)
+                f.flush()
+                os.fsync(f.fileno())
+            pending.rename(self.root / MANIFEST)
+            with suppress(OSError):
+                (self.root / INCOMPLETE).unlink(missing_ok=True)
+        except Exception as failure:
+            self._incomplete(failure)
+            if exc_type is None:
+                raise
+
+    def finish(self):
+        self.__exit__(None, None, None)
+        return self.info
 
 
-def load_clip(root, stage):
+def load_clip(root, stage, *, decode=False):
     root = Path(root)
     info = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
     if (
-        info.get("schema") != 1
+        not isinstance(info, dict)
+        or info.get("schema") != 2
+        or stage not in STAGES
         or info.get("stage") != stage
         or info.get("size") != list(SIZE)
         or info.get("fps") != FPS
         or info.get("format") != "MJPEG"
-        or set(info.get("devices", {})) != set(NAMES)
-        or len(set(info["devices"].values())) != len(NAMES)
-        or set(info.get("streams", {})) != set(NAMES)
+        or info.get("audio") is not False
+        or type(info.get("simulated")) is not bool
+        or not _valid_devices(info.get("devices"))
+        or not _valid_modes(info.get("modes"))
+        or not isinstance(info.get("streams"), dict)
+        or set(info["streams"]) != set(NAMES)
+        or not all(isinstance(v, dict) for v in info["streams"].values())
     ):
-        raise ValueError(f"Invalid USB {stage} take in {root}")
-    for name in NAMES:
-        path = root / name / f"{stage}.mkv"
-        if not path.is_file() or not path.with_suffix(".timestamps.csv").is_file():
-            raise ValueError(f"Incomplete {stage} files for {name}")
-        stamps = precise_times(path)
-        if len(stamps) != info["streams"][name]["frames"]:
-            raise ValueError(f"Missing timestamps for {name}")
-        with av.open(str(path)) as stream:
-            if len(stream.streams.video) != 1 or len(stream.streams) != 1:
-                raise ValueError(f"Expected one video stream for {name}")
-            codec = stream.streams.video[0].codec_context
-            if codec.name != "mjpeg" or (codec.width, codec.height) != SIZE:
-                raise ValueError(f"Expected MJPEG 1920x1080 for {name}")
+        raise ValueError(f"Invalid USB {stage} take. Use a verified v2 recording.")
+    _verify(root, info, decode=decode)
     return info
-
-
-def precise_times(path):
-    """Matroska PTS are rounded to ms. Keep the original camera clock for interpolation."""
-    csv = path.with_suffix(".timestamps.csv")
-    if not csv.exists():
-        return None
-    ns = np.loadtxt(csv, delimiter=",", skiprows=1, dtype=np.int64, ndmin=2)
-    if (
-        len(ns) < 2
-        or ns.shape[1] != 2
-        or (np.diff(ns[:, 0]) <= 0).any()
-        or (np.diff(ns[:, 1]) < 0).any()
-    ):
-        raise ValueError(f"Invalid timestamps in {csv}")
-    return (ns[:, 0] - ns[0, 0]) / NS

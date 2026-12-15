@@ -4,6 +4,7 @@ import json
 import secrets
 import threading
 import webbrowser
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -30,6 +31,12 @@ class Station:
         self.lock = threading.RLock()
         self.devices = []
         self.bindings = {}
+        self.takes = self.root / "captures"
+        self.takes.mkdir(exist_ok=True)
+        self.job = None
+        self.thread = None
+        self.current = None
+        self.completed = {}
         self.preferences = self.root / "preferences.json"
         self.theme = "system"
         self.notice = ""
@@ -48,12 +55,65 @@ class Station:
 
     def snapshot(self):
         with self.lock:
+            if not self.rig.clip and not self.job:
+                self.current = None
             return {
                 **self.rig.status(),
                 "theme": self.theme,
                 "notice": self.notice,
+                "capacity": self.rig.capacity(self.root),
+                "current": self.current,
+                "completed": self.completed.copy(),
+                "job": self.job.copy() if self.job else None,
                 "inventory": inventory(self.devices, self.bindings, self.rig.simulate),
             }
+
+    def _run_job(self, kind, label, operation, publish):
+        """Keep controls responsive while closing, checking or processing long videos."""
+        if self.job:
+            raise ValueError("请等待当前任务完成")
+        self.job = {"kind": kind, "label": label}
+        self.notice = ""
+
+        def run():
+            try:
+                result = operation()
+                with self.lock:
+                    publish(result)
+            except Exception as exc:  # noqa: BLE001 - surface background failures to the operator
+                with self.lock:
+                    self.notice = f"{label}失败，{str(exc) or type(exc).__name__}"
+            finally:
+                with self.lock:
+                    self.job = None
+
+        self.thread = threading.Thread(target=run, name=kind)
+        self.thread.start()
+
+    def _start(self, stage, trial):
+        if not isinstance(trial, str) or len(trial) > 50:
+            raise ValueError("试次名称最多 50 字")
+        trial = trial.strip() or "动作"
+        # Only a server-generated ID is ever used as a directory component.
+        directory = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        self.rig.start(self.takes / directory, stage, trial=trial)
+        self.current = {"id": directory, "stage": stage, "trial": trial}
+        self.completed.pop(stage, None)
+        self.notice = ""
+
+    def _stop(self):
+        clip = self.rig.detach()
+
+        def saved(info):
+            self.completed[clip.stage] = {
+                "id": clip.root.name,
+                "trial": info["trial"],
+                "streams": info["streams"],
+                "modes": info["modes"],
+            }
+            self.current = None
+
+        self._run_job("verify", "校验四路文件", clip.finish, saved)
 
     def _theme(self, theme):
         if theme not in ("system", "light", "dark"):
@@ -67,6 +127,8 @@ class Station:
     def action(self, message):
         with self.lock:
             op = message.get("op")
+            if self.job and op not in ("theme", "exit", "leave"):
+                raise ValueError("请等待当前任务完成")
             if op == "theme":
                 self._theme(message.get("value"))
             elif op == "rescan":
@@ -91,6 +153,14 @@ class Station:
                     raise
             elif op == "control":
                 self.rig.set(message.get("slot"), message.get("key"), message.get("value"))
+            elif op == "start":
+                self._start(message.get("stage"), message.get("trial", ""))
+            elif op == "stop":
+                self._stop()
+            elif op == "cancel-recording":
+                self.rig.cancel()
+                self.current = None
+                self.notice = "已取消。未完成的片段保留在本地，不会用于解析。"
             elif op in ("disconnect", "exit", "leave"):
                 if op == "disconnect" and self.rig.clip:
                     raise ValueError("请先停止录制")
@@ -102,12 +172,15 @@ class Station:
     def close(self):
         with self.lock:
             self.rig.close()
+        if self.thread:
+            self.thread.join()
 
 
 class OperatorServer(ThreadingHTTPServer):
     """A fresh capability in the launch fragment never enters URLs sent to the server."""
 
     daemon_threads = True
+    request_queue_size = 32
 
     def __init__(self, station):
         self.station = station
@@ -117,11 +190,13 @@ class OperatorServer(ThreadingHTTPServer):
         self.origin = f"http://{self.host}"
 
     def server_close(self):
+        self.token = None
         super().server_close()
         self.station.close()
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     timeout = 5
 
     def log_message(self, *_):
@@ -137,8 +212,9 @@ class Handler(BaseHTTPRequestHandler):
             return False
         if self.command == "GET" and self.path in STATIC:
             return True
-        return secrets.compare_digest(
-            self.headers.get("X-Motion-Session", "").encode(), self.server.token.encode()
+        token = self.server.token
+        return token is not None and secrets.compare_digest(
+            self.headers.get("X-Motion-Session", "").encode(), token.encode()
         )
 
     def _send(self, content, mime="application/json; charset=utf-8", status=200, **headers):
@@ -175,6 +251,8 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "-1"))
             if 0 < length <= 32768:
                 data = self.rfile.read(length)
+            else:
+                self.close_connection = True
         if not self._authorized():
             self._send({"error": "会话无效，请从本机启动链接重新进入"}, status=403)
             return
@@ -205,6 +283,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Expected an action")
             reply = station.action(request)
             if request["op"] == "exit":
+                self.close_connection = True
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
             self._send(reply)
             return

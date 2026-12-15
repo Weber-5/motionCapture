@@ -275,6 +275,69 @@ function showControls() {
     $("control-fields").append(section);
   }
 }
+function go(target) {
+  if (state?.recording) return;
+  page = target;
+  if (zoomed()) setZoom(selected);
+  error = "";
+  render(state);
+}
+for (const nav of all("nav button")) nav.onclick = () => go(nav.dataset.page);
+function formatClock(seconds) {
+  return [Math.floor(seconds/3600), Math.floor(seconds/60)%60, Math.floor(seconds)%60]
+    .map(n => String(n).padStart(2,"0")).join(":");
+}
+function recordPanel(info) {
+  const visible = page === "record", running = info.recording === "motion";
+  const {capacity,completed,job,ready} = info;
+  const take = completed.motion;
+  const verified = !!take && !running && !job;
+  $("equipment").hidden = visible;
+  $("device-info").hidden = visible;
+  for (const id of ["recorder","trial","storage","record-status","calibrated"]) $(id).hidden = !visible;
+  for (const nav of all("nav button")) {
+    nav.setAttribute("aria-pressed", nav.dataset.page===page);
+    nav.disabled = !!info.recording && nav.dataset.page!==page;
+  }
+  $("trial").disabled = running || !!job;
+  $("storage").textContent = "可用 " + (capacity.free_bytes/1e9).toFixed(1) + " GB" +
+    (capacity.remaining_s === null ? "" : " · 约 " + formatClock(capacity.remaining_s));
+  $("storage").classList.toggle("low", !capacity.enough);
+  const modes = [...new Set(Object.values(info.views).filter(v=>v.live).map(v=>modeLabel(v.mode)))];
+  $("record-mode").textContent = modes.join(" / ") || "等待相机回读";
+  $("record").disabled = !running && (!ready || !capacity.enough || !!job);
+  $("record").classList.toggle("recording",running);
+  document.body.classList.toggle("recording",running);
+  $("record").querySelector("b").textContent = running ? "停止录制" : "开始录制";
+  $("cancel-take").hidden = !running;
+  $("elapsed").textContent = formatClock(running ? info.elapsed : take?.streams.cam01.duration_s || 0);
+  $("inspect").hidden = !verified;
+  $("record-help").textContent = running ?
+    "录制中 · "+info.current.trial+"　"+slots.map(n => info.views[n].recorded).join(" / ")+" 帧" :
+    job ? job.label+"…" : verified ? take.trial+" 已保存 · "+take.id+"　四路文件和时间戳校验通过" :
+    !capacity.enough ? "磁盘空间不足，请释放空间后重试。" :
+    !ready ? "请在设备与标定页连接四路摄像头，确认各路画面正常。" :
+    "统一控制启停，不代表曝光时间同步。";
+}
+$("record").onclick = async () => {
+  if (state.recording) await act("stop");
+  else await act("start",{stage:"motion",trial:$("trial").value});
+};
+$("cancel-take").onclick = () => {
+  if (confirm("取消将保留未完成片段，不能用于解析。确定取消？")) act("cancel-recording");
+};
+$("inspect").onclick = () => {
+  const take = state.completed.motion;
+  const list = $("stream-list");
+  list.replaceChildren(make("p",take.trial+" · "+take.id));
+  for (const name of slots) {
+    const s = take.streams[name];
+    list.append(make("strong",cameras.get(name).label+"　"+s.frames+" 帧 · "+s.fps+" fps"),
+      make("p",modeLabel(take.modes[name])+"，时长 "+s.duration_s.toFixed(3)+" s，最长间隔 "+
+      s.max_gap_ms+" ms，异常间隔 "+s.gaps+" 次，估计缺失 "+s.estimated_missing+" 帧。"));
+  }
+  $("files").showModal();
+};
 function render(info) {
   state = info;
   if (!theme) applyTheme(info.theme);
@@ -300,6 +363,7 @@ function render(info) {
   }
   showSelected();
   showControls();
+  recordPanel(info);
   showNotice();
 }
 poll();

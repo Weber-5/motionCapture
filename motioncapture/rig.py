@@ -10,7 +10,7 @@ import numpy as np
 
 from .devices import VIRTUAL, LiveCamera, discover, resolve, supported
 from .layout import NAMES, SIZE
-from .recording import Clip
+from .recording import Clip, storage
 
 START_TIMEOUT = 12
 FRAME_TIMEOUT = 2
@@ -115,6 +115,9 @@ class Rig:
         try:
             while not self.closing.wait(0.1):
                 with self.lock:
+                    if self.clip and self.clip.error:
+                        self._fail("writer", self.clip.error)
+                        return
                     for name, view in self.views.items():
                         if view.timed_out(time.monotonic()):
                             self._fail(name, RuntimeError("Camera timeout. Check USB cable."))
@@ -161,15 +164,34 @@ class Rig:
                     view.sizes.append(len(jpeg))
                     view.check_readback()
                     if self.clip and arrival >= self.started_ns:
-                        self.clip.push(name, stamp, arrival, jpeg)
+                        self.clip.submit(name, stamp, arrival, jpeg)
         except Exception as exc:  # noqa: BLE001 - any worker failure must abort the whole take
             with self.lock:
                 if not self.closing.is_set():
-                    self._fail(name, exc)
+                    if self.clip and self.clip.error:
+                        self._fail("writer", self.clip.error)
+                    else:
+                        self._fail(name, exc)
 
     def _abort(self, exc):
         clip, self.clip = self.clip, None
         clip.__exit__(type(exc), exc, exc.__traceback__)
+
+    def cancel(self):
+        with self.lock:
+            if not self.clip:
+                raise ValueError("No active recording")
+            self._abort(RuntimeError("Recording cancelled by operator"))
+
+    def capacity(self, path):
+        with self.lock:
+            rate = 0
+            if len(self.views) == 4 and all(len(v.times) > 1 for v in self.views.values()):
+                rate = sum(
+                    (sum(v.sizes) - v.sizes[0]) * 1e9 / (v.times[-1] - v.times[0])
+                    for v in self.views.values()
+                )
+        return storage(path, rate)
 
     def latest(self, name):
         with self.lock:
@@ -218,14 +240,26 @@ class Rig:
             view.pending = (key, value, revision, time.monotonic())
             view.check_readback()
 
-    def start(self, path, stage, *, rois=None):
+    def start(self, path, stage, *, rois=None, trial=None):
         with self.lock:
             state = self.status()
             if self.clip or not state["ready"]:
                 raise ValueError("Wait for four live previews and stop any existing recording")
+            if not self.capacity(path)["enough"]:
+                raise ValueError("磁盘空间不足，请释放空间后重试。未开始录制。")
             devices = {n: v.device.id for n, v in self.views.items()}
             controls = {n: v["controls"] for n, v in state["views"].items()}
-            clip = Clip(path, stage, devices, simulated=self.simulate, controls=controls, rois=rois)
+            modes = {n: v["mode"] for n, v in state["views"].items()}
+            clip = Clip(
+                path,
+                stage,
+                devices,
+                simulated=self.simulate,
+                controls=controls,
+                rois=rois,
+                modes=modes,
+                trial=trial,
+            )
             self.clip = clip.__enter__()
             self.started_ns = time.perf_counter_ns()
             if self.simulate:
@@ -233,7 +267,8 @@ class Rig:
                     v.source.stage = stage
                     v.source.start_time = self.started_ns / 1e9
 
-    def stop(self):
+    def detach(self):
+        """Latch the same stop boundary for all slots. Caller must finalize this clip."""
         with self.lock:
             if not self.clip:
                 raise ValueError(self.failure or "No active recording")
@@ -242,8 +277,10 @@ class Rig:
                     self._fail(name, RuntimeError("Camera timeout"))
                     raise RuntimeError(self.failure)
             clip, self.clip = self.clip, None
-        clip.__exit__(None, None, None)
-        return clip.info
+            return clip
+
+    def stop(self):
+        return self.detach().finish()
 
     def close(self):
         with self.lock:
