@@ -167,7 +167,8 @@ class WholeBody:
         def load(filename):
             path = directory / filename
             if not path.is_file():
-                raise FileNotFoundError(f"Missing {path}. Run python -m motioncapture fetch.")
+                extra = " --anatomy" if anatomy else ""
+                raise FileNotFoundError(f"Missing {path}. Run python -m motioncapture fetch{extra}")
             session = ort.InferenceSession(str(path), options, providers=[provider])
             if session.get_providers()[0] != provider:
                 raise RuntimeError(

@@ -1,0 +1,84 @@
+<div id="mc-player" lang="zh-CN" aria-label="Motion Capture 动作回放">
+  <header class="mc-toolbar">
+    <div class="mc-name">
+      <svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <rect width="36" height="36" rx="10" fill="var(--mc-blue)" />
+        <g stroke="white" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M8 19h5l5-7 4 5 6-1M19 13l-3 9-6 6M16 21l7 1 2 6" />
+          <circle cx="21" cy="8" r="1.4" fill="white" />
+        </g>
+      </svg>
+      <div><strong>Motion Capture</strong><span id="mc-source"></span></div>
+    </div>
+    <nav aria-label="查看方式">
+      <button type="button" data-mode="rig">机位布局</button>
+      <button type="button" data-mode="views">多路画面</button>
+      <button type="button" data-mode="body" aria-pressed="true">三维分析</button>
+    </nav>
+  </header>
+  <div class="mc-work">
+    <div class="mc-stage">
+      <canvas id="mc-scene" role="img" aria-label="三维骨架与相机视角"></canvas>
+      <div class="mc-viewtools">
+        <span id="mc-caption">三维骨架</span>
+        <div id="mc-turn" role="group" aria-label="旋转视角">
+          <button type="button" id="mc-ccw" aria-label="向左旋转 30 度">
+            <svg viewBox="0 0 24 24"><path d="M4 9a9 9 0 1 1 1.4 8M4 3v6h6" /></svg>
+          </button>
+          <button type="button" id="mc-cw" aria-label="向右旋转 30 度">
+            <svg viewBox="0 0 24 24"><path d="M20 9a9 9 0 1 0-1.4 8M20 3v6h-6" /></svg>
+          </button>
+        </div>
+      </div>
+      <div id="mc-hint">拖动旋转视角</div>
+    </div>
+    <aside>
+      <div id="mc-joints">
+        <h3>关节弯曲角</h3>
+        <div class="mc-jointlist" role="group" aria-label="选中关节">
+          <button type="button" data-joint="0" aria-pressed="true">左膝<span></span></button>
+          <button type="button" data-joint="1">右膝<span></span></button>
+          <button type="button" data-joint="2">左肘<span></span></button>
+          <button type="button" data-joint="3">右肘<span></span></button>
+        </div>
+        <div class="mc-heading"><strong id="mc-curve-label">左膝</strong><span>伸直为 0°</span></div>
+        <canvas id="mc-curve" role="img" aria-label="弯曲角随时间的变化"></canvas>
+        <div class="mc-line"><span>参与重建的机位</span><b id="mc-support"></b></div>
+        <div class="mc-line"><span>该点重投影误差</span><b id="mc-rms"></b></div>
+        <label id="mc-layer" class="mc-line"
+          >解剖标志点<input type="checkbox" id="mc-markers" role="switch"
+        /></label>
+      </div>
+      <div id="mc-cameras" hidden>
+        <h3 id="mc-cam-title">相机位置</h3>
+        <div id="mc-cam-list" role="group" aria-label="选择机位"></div>
+        <div id="mc-details" aria-live="polite"></div>
+      </div>
+    </aside>
+  </div>
+  <footer>
+    <div class="mc-transport" role="group" aria-label="播放控制">
+      <button type="button" id="mc-back" aria-label="上一帧">
+        <svg viewBox="0 0 24 24"><path d="M6 5v14M19 5 8 12l11 7Z" fill="currentColor" /></svg>
+      </button>
+      <button type="button" id="mc-play" aria-label="播放">
+        <svg viewBox="0 0 24 24" fill="currentColor" stroke="none">
+          <path id="mc-play-icon" d="M6.8 4.2 20 12 6.8 19.8Z" />
+        </svg>
+      </button>
+      <button type="button" id="mc-next" aria-label="下一帧">
+        <svg viewBox="0 0 24 24"><path d="M18 5v14M5 5l11 7L5 19Z" fill="currentColor" /></svg>
+      </button>
+    </div>
+    <div class="mc-timeline">
+      <label for="mc-scrub"><span id="mc-time"></span><span id="mc-frame"></span></label>
+      <input id="mc-scrub" type="range" min="0" step="1" value="0" aria-label="播放位置" />
+    </div>
+    <select id="mc-rate" aria-label="播放速度">
+      <option value="0.25">0.25×</option>
+      <option value="0.5" selected>0.5×</option>
+      <option value="1">1×</option>
+      <option value="2">2×</option>
+    </select>
+  </footer>
+</div>

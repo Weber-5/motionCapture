@@ -48,3 +48,4 @@ outputs/
 *.qca.txt
 *.capture.json
 *.rig.json
+review.html

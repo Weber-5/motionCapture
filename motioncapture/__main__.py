@@ -10,6 +10,7 @@ from .analysis import event_clocks, reconstruct
 from .assets import DEMO, demo_cameras, fetch
 from .calibration import board_svg, calibrate, load_rig, recording, save_rig
 from .pose import WholeBody
+from .review import write_review
 from .video import infer_track
 
 
@@ -70,7 +71,7 @@ def parser():
             default=0,
             help="optional initial calibration frames for small rotations (3+ cameras)",
         )
-        mode.add_argument("--output", type=Path, help="new directory for NPZ and CSV")
+        mode.add_argument("--output", type=Path, help="new directory for the player, NPZ and CSV")
     return p
 
 
@@ -119,6 +120,7 @@ def solve(args):
     capture = reconstruct(tracks, clocks, refine_frames=args.refine_frames)
     t2 = perf_counter()
     capture.save(destination)
+    write_review(capture, destination / "review.html", demo=args.command == "demo")
     if getattr(args, "compare_views", False):
         print(json.dumps(capture.compare_views(), indent=2))
     print(

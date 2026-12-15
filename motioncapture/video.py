@@ -55,6 +55,8 @@ class Track:
 def frames(path: Path):
     """Return seconds since the first decoded presentation timestamp and upright BGR."""
     with av.open(str(path)) as video:
+        if not video.streams.video:
+            raise ValueError(f"No video stream in {path.name}")
         stream = video.streams.video[0]
         start = None
         for frame in video.decode(stream):

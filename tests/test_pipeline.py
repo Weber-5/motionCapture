@@ -1,4 +1,5 @@
 import csv
+import json
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,11 +8,12 @@ import cv2
 import numpy as np
 import pytest
 
-from motioncapture.__main__ import parser
+from motioncapture.__main__ import _clocks, parser
 from motioncapture.analysis import bend, event_clocks, reconstruct
 from motioncapture.calibration import BOARD, board_svg, floor_pose, load_rig, save_rig
 from motioncapture.geometry import Camera
 from motioncapture.refine import leave_one_out, refine_rotations
+from motioncapture.review import write_review
 from motioncapture.video import Track, align
 
 
@@ -79,6 +81,9 @@ def test_event_offset_drift_and_mixed_rate():
     tracks = [Track(a, times, signal(times)), Track(b, 0.05 + second * 1.001, signal(second))]
     clocks = event_clocks([[0, 0.1], [0.05, 0.1501]])
     np.testing.assert_allclose(clocks, [[1, 0], [1.001, 0.05]])
+    np.testing.assert_allclose(_clocks(tracks, ["cam1=0.05,0.1501", "cam0=0,0.1"]), clocks)
+    with pytest.raises(ValueError, match="outside"):
+        _clocks(tracks, ["cam1=0.05,5", "cam0=0,0.1"])
     time, pts = align(tracks, clocks)
     np.testing.assert_allclose(time, times)
     np.testing.assert_allclose(pts[0], pts[1], atol=1e-8)
@@ -160,3 +165,37 @@ def test_full_pipeline_and_export(scratch):
         assert len(rows) == len(time) and rows[2]["left_knee_bend_deg"] == ""
     with pytest.raises(FileExistsError):
         cap.save(dest)
+
+
+def test_offline_player_and_marker_export(scratch):
+    cameras = rig()[:2]
+    cameras[0].name = "cam</script><img>"
+    rng = np.random.default_rng(1234)
+    xyz = rng.uniform([-0.4, -0.4, 0.2], [0.4, 0.4, 1.7], (3, 168, 3))
+    tracks = []
+    for c in cameras:
+        pts = np.ones_like(xyz)
+        pts[..., :2] = c.project(xyz).reshape(3, 168, 2)
+        pts[0, 7] = np.nan
+        tracks.append(Track(c, [0, 0.03, 0.05], pts))
+    result = reconstruct(tracks, [(1, 0)] * 2)
+    target = scratch / "review.html"
+    write_review(result, target)
+    text = target.read_text(encoding="utf-8")
+    assert "cam</script>" not in text and "connect-src 'none'" in text
+    payload = text.split('<script id="mc-payload" type="application/json">')[1].split("</script>")[
+        0
+    ]
+    data = json.loads(payload)
+    assert data["anatomy"] and len(data["frames"]) == 3
+    assert len(data["frames"][0]["p"]) == 300
+    assert data["frames"][0]["n"][7] == 0
+    assert data["frames"][0]["a"][2] == -999999
+    folder = scratch / "data"
+    result.save(folder)
+    with (folder / "markers.csv").open(encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+        assert len(rows) == 35 * 3
+        assert rows[0]["synthpose_marker"] == "sternum"
+        assert rows[-1]["synthpose_marker"] == "T6"
+        np.testing.assert_allclose(float(rows[0]["x_m"]), xyz[0, 133, 0], rtol=1e-6)
