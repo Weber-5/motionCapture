@@ -209,6 +209,7 @@ def validate_setting(controls, name, value):
     elif (
         type(value) is not int
         or not c["can_manual"]
+        or c["step"] <= 0
         or not c["min"] <= value <= c["max"]
         or (value - c["min"]) % c["step"]
     ):
@@ -224,6 +225,7 @@ class CameraPipe:
         self.warning = ""
         self.native = []
         self.mode = None
+        self.revision = 0
 
     def send(self, line):
         self.commands.write((line + "\n").encode("ascii"))
@@ -249,6 +251,7 @@ class CameraPipe:
                     )
             elif key == "C":
                 self.controls = json.loads(body)
+                self.revision += 1
             elif key == "W":
                 self.warning = body
             elif key == "F":
@@ -256,7 +259,11 @@ class CameraPipe:
                 if not 4 <= size <= 16 * 1024 * 1024:
                     raise RuntimeError("Invalid JPEG size reported by device")
                 jpeg = self.output.read(size)
-                if len(jpeg) != size or not jpeg.startswith(b"\xff\xd8"):
+                if (
+                    len(jpeg) != size
+                    or not jpeg.startswith(b"\xff\xd8")
+                    or not jpeg.endswith(b"\xff\xd9")
+                ):
                     raise RuntimeError("Camera returned an incomplete JPEG")
                 return source_ns, host_ns, jpeg
             else:
@@ -292,7 +299,7 @@ class LiveCamera(CameraPipe):
                     self.send("stop")
                 except OSError:
                     pass
-                proc.wait(timeout=1.5)
+                proc.wait(timeout=0.6)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()

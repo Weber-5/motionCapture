@@ -24,6 +24,9 @@ def parser():
     commands.add_parser(
         "plan", help="print the USB installation layout and cable lengths in metres"
     )
+    studio = commands.add_parser("studio", help="open the private local operator interface")
+    studio.add_argument("--simulate", action="store_true", help="use four virtual USB endpoints")
+    studio.add_argument("--no-browser", action="store_true", help="print the local session URL")
     devices = commands.add_parser("devices", help="list local camera IDs without opening video")
     devices.add_argument("--simulate", action="store_true", help="use four virtual devices")
     devices.add_argument("--bind", nargs="+", metavar="CAM=ID", help="replace saved slot choices")
@@ -177,6 +180,10 @@ def main():
                 print(json.dumps(plan(), indent=2))
             case "devices":
                 list_devices(args)
+            case "studio":
+                from .studio import launch
+
+                launch(simulate=args.simulate, browser=not args.no_browser)
             case "fetch":
                 fetch(args.demo, args.anatomy)
             case "board":

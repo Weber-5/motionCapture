@@ -1,0 +1,261 @@
+"""Shared camera lifecycle for the Windows worker, preview and packet recording."""
+
+import threading
+import time
+from collections import deque
+from copy import deepcopy
+
+import cv2
+import numpy as np
+
+from .devices import VIRTUAL, LiveCamera, discover, resolve, supported
+from .layout import NAMES, SIZE
+from .recording import Clip
+
+START_TIMEOUT = 12
+FRAME_TIMEOUT = 2
+
+
+class _View:
+    def __init__(self, device, source):
+        self.device = device
+        self.source = source
+        self.jpeg = None
+        self.times = deque(maxlen=60)
+        self.sizes = deque(maxlen=60)
+        self.error = ""
+        self.last = time.monotonic()
+        self.pending = None
+        self.warning = ""
+
+    def timed_out(self, now):
+        return now - self.last > (FRAME_TIMEOUT if self.times else START_TIMEOUT)
+
+    def check_readback(self):
+        if not self.pending:
+            return
+        key, value, revision, sent = self.pending
+        if self.source.revision == revision:
+            if time.monotonic() - sent > FRAME_TIMEOUT:
+                self.warning = f"{key} 回读超时，请刷新参数"
+                self.pending = None
+            return
+        self.pending = None
+        if key == "refresh":
+            return
+        actual = self.source.controls.get(key)
+        if (
+            not actual
+            or actual["auto"] != (value == "auto")
+            or (value != "auto" and actual["value"] != value)
+        ):
+            received = "不可用" if not actual else "auto" if actual["auto"] else actual["value"]
+            self.warning = f"{key} 请求 {value}，实际 {received}，请核对驱动"
+
+    def status(self):
+        self.check_readback()
+        dt = self.times[-1] - self.times[0] if len(self.times) > 1 else 0
+        error = self.error or ("Camera timeout" if self.timed_out(time.monotonic()) else "")
+        return {
+            "id": self.device.id,
+            "name": self.device.name,
+            "fps": round(1e9 * (len(self.times) - 1) / dt, 2) if dt > 0 else 0,
+            "mode": self.source.mode,
+            "native": self.source.native.copy(),
+            "controls": deepcopy(self.source.controls),
+            "warning": self.warning or self.source.warning,
+            "pending": bool(self.pending),
+            "error": error,
+            "live": self.jpeg is not None and not error,
+        }
+
+
+class Rig:
+    """Each slot owns one worker. A lost slot invalidates recording and releases the group."""
+
+    def __init__(self, *, simulate=False):
+        self.simulate = simulate
+        self.lock = threading.RLock()
+        self.views = {}
+        self.clip = None
+        self.closing = threading.Event()
+        self.monitor = None
+        self.failure = ""
+
+    def enumerate(self):
+        return VIRTUAL if self.simulate else discover()
+
+    def connect(self, mapping):
+        if self.views or self.closing.is_set():
+            raise ValueError("Close existing preview first")
+        devices = resolve(mapping, self.enumerate())
+        factory = LiveCamera
+        if self.simulate:
+            from .simulation import SimulatedCamera
+
+            factory = SimulatedCamera
+        try:
+            with self.lock:
+                self.failure = ""
+                for name, device in devices.items():
+                    view = _View(device, factory(device))
+                    self.views[name] = view
+                    view.worker = threading.Thread(
+                        target=self._pump, args=(name, view), daemon=True
+                    )
+                    view.worker.start()
+                self.monitor = threading.Thread(target=self._monitor, daemon=True)
+                self.monitor.start()
+        except Exception:
+            self.close()
+            raise
+
+    def _monitor(self):
+        # Even without status polling, a stuck ReadSample must not leave a take active.
+        try:
+            while not self.closing.wait(0.1):
+                with self.lock:
+                    for name, view in self.views.items():
+                        if view.timed_out(time.monotonic()):
+                            self._fail(name, RuntimeError("Camera timeout. Check USB cable."))
+                            return
+        finally:
+            self._release()
+
+    def _release(self):
+        for view in list(self.views.values()):
+            try:
+                view.source.close()
+            except OSError as exc:
+                view.error = view.error or str(exc)
+            if view.worker.is_alive():
+                view.worker.join(timeout=2)
+
+    def _fail(self, name, exc):
+        self.failure = f"{name}: {str(exc) or type(exc).__name__}"
+        self.closing.set()
+        for slot, view in self.views.items():
+            view.jpeg = None
+            view.error = self.failure if slot == name else f"预览已停止，请检查 {name}"
+        if self.clip:
+            self._abort(RuntimeError(self.failure))
+
+    def _pump(self, name, view):
+        try:
+            while not self.closing.is_set():
+                stamp, arrival, jpeg = view.source.read()
+                if not view.times:
+                    if not view.source.mode or not supported(view.source.mode):
+                        raise ValueError("Expected native MJPEG 1920x1080 at 30 fps")
+                    frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
+                    if frame is None or frame.shape[::-1] != SIZE:
+                        raise ValueError("Expected a decodable 1920x1080 MJPEG frame")
+                with self.lock:
+                    if self.closing.is_set():
+                        return
+                    if view.times and stamp <= view.times[-1]:
+                        raise ValueError("Camera clock did not increase")
+                    view.jpeg = jpeg
+                    view.last = time.monotonic()
+                    view.times.append(stamp)
+                    view.sizes.append(len(jpeg))
+                    view.check_readback()
+                    if self.clip and arrival >= self.started_ns:
+                        self.clip.push(name, stamp, arrival, jpeg)
+        except Exception as exc:  # noqa: BLE001 - any worker failure must abort the whole take
+            with self.lock:
+                if not self.closing.is_set():
+                    self._fail(name, exc)
+
+    def _abort(self, exc):
+        clip, self.clip = self.clip, None
+        clip.__exit__(type(exc), exc, exc.__traceback__)
+
+    def latest(self, name):
+        with self.lock:
+            view = self.views.get(name)
+            if not view or not view.status()["live"] or self.closing.is_set():
+                raise ValueError(f"{name}: no fresh frame available")
+            return view.jpeg, view.times[-1]
+
+    def preview(self, name):
+        data, _ = self.latest(name)
+        image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_REDUCED_COLOR_2)
+        if image is None or image.shape[1::-1] != (960, 540):
+            raise ValueError(f"Cannot decode 960x540 preview from {name}")
+        return cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 78])[1].tobytes()
+
+    def status(self):
+        with self.lock:
+            views = {name: v.status() for name, v in self.views.items()}
+            for name, state in views.items():
+                state["recorded"] = self.clip.writers[name].count if self.clip else 0
+            return {
+                "views": views,
+                "recording": self.clip.stage if self.clip else None,
+                "elapsed": (time.perf_counter_ns() - self.started_ns) / 1e9 if self.clip else 0,
+                "ready": set(views) == set(NAMES)
+                and all(v["live"] and not v["pending"] for v in views.values()),
+                "simulated": self.simulate,
+                "failure": self.failure,
+            }
+
+    def set(self, name, key, value=None):
+        with self.lock:
+            if self.clip:
+                raise ValueError("Camera controls are locked while recording")
+            view = self.views.get(name)
+            if not view or not view.status()["live"] or view.pending:
+                raise ValueError(f"{name}: wait for preview and previous readback")
+            source = view.source
+            revision = source.revision
+            if key == "refresh":
+                source.warning = ""
+                source.send("get")
+            else:
+                source.set(key, value)
+            view.warning = ""
+            view.pending = (key, value, revision, time.monotonic())
+            view.check_readback()
+
+    def start(self, path, stage, *, rois=None):
+        with self.lock:
+            state = self.status()
+            if self.clip or not state["ready"]:
+                raise ValueError("Wait for four live previews and stop any existing recording")
+            devices = {n: v.device.id for n, v in self.views.items()}
+            controls = {n: v["controls"] for n, v in state["views"].items()}
+            clip = Clip(path, stage, devices, simulated=self.simulate, controls=controls, rois=rois)
+            self.clip = clip.__enter__()
+            self.started_ns = time.perf_counter_ns()
+            if self.simulate:
+                for v in self.views.values():
+                    v.source.stage = stage
+                    v.source.start_time = self.started_ns / 1e9
+
+    def stop(self):
+        with self.lock:
+            if not self.clip:
+                raise ValueError(self.failure or "No active recording")
+            for name, view in self.views.items():
+                if not view.status()["live"]:
+                    self._fail(name, RuntimeError("Camera timeout"))
+                    raise RuntimeError(self.failure)
+            clip, self.clip = self.clip, None
+        clip.__exit__(None, None, None)
+        return clip.info
+
+    def close(self):
+        with self.lock:
+            self.closing.set()
+            if self.clip:
+                self._abort(RuntimeError("Recording interrupted"))
+        if self.monitor and self.monitor.is_alive():
+            self.monitor.join()
+        elif self.monitor is None:
+            self._release()
+        with self.lock:
+            self.monitor = None
+            self.views.clear()
+            self.closing.clear()
+            self.failure = ""

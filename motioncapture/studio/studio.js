@@ -1,0 +1,305 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const all = selector => [...document.querySelectorAll(selector)];
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+const session = location.hash.slice(1);
+const slots = ["cam01","cam02","cam03","cam04"];
+const cameras = new Map();
+const labels = {exposure:"曝光",gain:"增益",white_balance:"白平衡"};
+let state, selected = slots[0], page = "equipment", theme, exited = false;
+let inventoryKey = "", controlKey = "", generation = 0, active = false, error = "";
+const make = (tag, text, className) => {
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  if (className) el.className = className;
+  return el;
+};
+
+async function request(path, body) {
+  const headers = {"X-Motion-Session":session};
+  const options = {headers, cache:"no-store"};
+  if (body) {
+    headers["Content-Type"] = "application/json";
+    Object.assign(options, {method:"POST",body:JSON.stringify(body), keepalive:body.op==="leave"});
+  }
+  const response = await fetch("/api/" + path, options);
+  if (!response.ok) throw Error((await response.json()).error || "操作失败");
+  return response;
+}
+function showNotice() {
+  const notice = error || state?.failure || state?.notice || "";
+  $("notice").textContent = notice;
+  $("notice").hidden = !notice;
+}
+function fail(exc) {
+  error = exc instanceof TypeError ? "无法连接本机应用，请检查服务是否正在运行。" : exc.message;
+  showNotice();
+  if ($("controls").open) $("readback").textContent = error;
+}
+async function act(op, data = {}) {
+  if (active || exited) return false;
+  active = true;
+  ++generation;
+  error = "";
+  try {
+    const response = await request("action", {op,...data});
+    render(await response.json());
+    return true;
+  } catch (exc) {
+    fail(exc);
+    return false;
+  } finally {
+    active = false;
+  }
+}
+async function poll() {
+  if (exited) return;
+  const before = generation;
+  if (!active) {
+    try {
+      const response = await request("status");
+      const info = await response.json();
+      if (generation === before) render(info);
+    } catch (exc) { fail(exc); }
+  }
+  setTimeout(poll, 440);
+}
+function applyTheme(choice) {
+  theme = choice;
+  const mode = choice === "system" ? (systemDark.matches ? "dark" : "light") : choice;
+  document.documentElement.dataset.theme = mode;
+  for (const name of ["light","dark"]) $(name).setAttribute("aria-pressed",name===mode);
+}
+systemDark.addEventListener("change", () => {if (theme==="system") applyTheme(theme);});
+for (const name of ["light","dark","system"]) $(name).onclick = async () => {
+  applyTheme(name);
+  await act("theme", {value:name});
+};
+$("settings").onclick = () => $("config").showModal();
+$("quit").onclick = async () => {
+  if (state.recording && !confirm("录制中退出将保留未完成的片段。确定退出？")) return;
+  if (await act("exit")) {
+    exited = true;
+    $("config").close();
+    document.body.replaceChildren(make("p","设备已释放，可以关闭此页面。"));
+  }
+};
+addEventListener("beforeunload", e => {
+  if (!exited && state?.recording) { e.preventDefault(); e.returnValue = ""; }
+});
+addEventListener("pagehide", () => {
+  if (!exited && state && Object.keys(state.views).length) request("action",{op:"leave"}).catch(()=>{});
+});
+
+function select(name) {
+  selected = name;
+  for (const [key,tile] of cameras) {
+    tile.el.classList.toggle("selected", key===name);
+    tile.picture.setAttribute("aria-pressed", key===name);
+    tile.zoom.setAttribute("aria-label", (zoomed() && key===name ? "还原 " : "放大 ") + tile.label);
+  }
+  showSelected();
+}
+const zoomed = () => $("grid").classList.contains("zoomed");
+function setZoom(name) {
+  $("grid").classList.toggle("zoomed");
+  select(name);
+}
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && !document.querySelector("dialog[open]") && zoomed()) setZoom(selected);
+});
+function createTiles(slots) {
+  for (const {slot:name,label} of slots) {
+    const el = $("tile-template").content.firstElementChild.cloneNode(true);
+    const tile = {el,name,label,frames:0,previous:0,rate:0};
+    for (const part of ["picture","placeholder","zoom","adjust","fps"]) tile[part] = el.querySelector("."+part);
+    tile.image = el.querySelector("img");
+    el.querySelector("b").textContent = label;
+    tile.picture.setAttribute("aria-label", "选择 "+label);
+    tile.adjust.setAttribute("aria-label", label+" 参数");
+    tile.picture.onclick = e => {select(name);};
+    tile.zoom.onclick = () => setZoom(name);
+    tile.adjust.onclick = () => {select(name); openControls();};
+    cameras.set(name,tile);
+    $("grid").append(el);
+    preview(tile);
+  }
+  select(selected);
+}
+async function preview(tile) {
+  if (exited) return;
+  const {name,image} = tile;
+  const live = state?.views[name];
+  if (live?.live && !document.hidden && tile.el.offsetWidth) {
+    const start = performance.now();
+    try {
+      const response = await request("preview/" + name);
+      if (response.status === 204) throw Error("预览暂无新帧");
+      const blob = await response.blob();
+      if (state.views[name]?.live && state.views[name].id === live.id) {
+        const url = URL.createObjectURL(blob);
+        image.src = url;
+        try { await image.decode(); } finally { URL.revokeObjectURL(url); }
+        if (state.views[name]?.live) {
+          tile.placeholder.hidden = true;
+          image.hidden = false;
+          tile.frames++;
+          const dt = performance.now() - tile.previous;
+          if (dt > 1000) {
+            tile.rate = Math.round(tile.frames * 1000 / dt);
+            tile.frames = 0;
+            tile.previous = performance.now();
+          }
+        }
+      }
+    } catch {
+      tile.placeholder.textContent = "预览中断，请检查连接";
+      image.hidden = true;
+      tile.placeholder.hidden = false;
+    }
+    setTimeout(() => preview(tile),Math.max(5, 82 - (performance.now()-start)));
+  } else {
+    tile.previous = performance.now();
+    tile.frames = tile.rate = 0;
+    setTimeout(() => preview(tile),200);
+  }
+}
+function updateTile(tile, view) {
+  const ok = view?.live;
+  tile.el.classList.toggle("live", !!ok);
+  tile.adjust.disabled = !ok;
+  tile.fps.textContent = ok ? "采集 "+view.fps.toFixed(1)+" · 预览 "+(tile.rate || "—")+" fps" :
+    view?.error ? "已中断" : view ? "连接中" : "未连接";
+  if (!ok) {
+    tile.image.hidden = true;
+    tile.image.removeAttribute("src");
+    tile.placeholder.hidden = false;
+    tile.placeholder.textContent = view?.error || (view ? "等待第一帧" : "请选择摄像头");
+  }
+}
+function fillInventory(inventory) {
+  const hash = JSON.stringify(inventory);
+  if (hash === inventoryKey) return;
+  inventoryKey = hash;
+  $("ports").replaceChildren();
+  for (const item of inventory.slots) {
+    const label = make("label", item.label);
+    const input = make("select");
+    input.id = "port-"+item.slot;
+    input.setAttribute("aria-label", item.label+" 设备");
+    input.add(new Option("未选择",""));
+    for (const d of inventory.devices) input.add(new Option(d.name+" · "+d.id.slice(-6), d.id));
+    if (item.id && !item.online) input.add(new Option("已断开 · "+item.id.slice(-6),item.id));
+    input.value = item.id || "";
+    input.onchange = () => select(item.slot);
+    label.append(input);
+    $("ports").append(label);
+  }
+  $("planned").textContent = "计划型号　" + inventory.planned_model + " · OV2720";
+}
+function modeLabel(mode) {
+  return mode ? mode.format+" · "+mode.size.join(" × ")+" · "+mode.rate.join("/")+" fps" : "等待驱动回读";
+}
+function showSelected() {
+  if (!state) return;
+  const view = state.views[selected];
+  $("selected-label").textContent = cameras.get(selected).label + (view ? "　"+view.name : "");
+  $("selected-mode").textContent = view ? modeLabel(view.mode) : "连接后可核对实际模式与参数";
+  $("camera-settings").disabled = !view?.live;
+}
+$("rescan").onclick = () => act("rescan");
+$("connect").onclick = () => {
+  if (Object.keys(state.views).length) return act("disconnect");
+  const bindings = {};
+  for (const name of slots) {
+    const id = $("port-"+name).value;
+    if (id) bindings[name] = id;
+  }
+  if (!Object.keys(bindings).length) return fail(Error("请选择至少一个机位，再连接预览。"));
+  if (new Set(Object.values(bindings)).size !== Object.keys(bindings).length) {
+    return fail(Error("同一台设备不能占用两个机位，请核对 USB 短编号。"));
+  }
+  act("connect",{bindings});
+};
+
+function openControls() {
+  controlKey = "";
+  $("controls").showModal();
+  showControls();
+}
+$("camera-settings").onclick = openControls;
+$("refresh").onclick = () => act("control",{slot:selected, key:"refresh"});
+function showControls() {
+  if (!$("controls").open) return;
+  const view = state.views[selected];
+  const locked = !view?.live || !!state.recording || view.pending;
+  const key = JSON.stringify([selected,view?.controls,locked,view?.warning,error]);
+  if (controlKey === key) return;
+  controlKey = key;
+  $("control-title").textContent = cameras.get(selected).label+" · 摄像头设置";
+  $("control-state").textContent = !view?.live ? "未连接，请先检查设备。" : state.recording ?
+    "录制中，暂停参数调整。" : "使用设备原生单位。自动模式下参数未锁定。";
+  $("readback").textContent = view?.pending ? "正在回读…" : view?.warning || error;
+  $("refresh").disabled = locked;
+  $("native-modes").replaceChildren(...(view?.native || []).map(m => make("div",modeLabel(m))));
+  $("control-fields").replaceChildren();
+  for (const [name,text] of Object.entries(labels)) {
+    const control = view?.controls[name];
+    const section = make("section");
+    const headline = make("strong",text);
+    const read = make("span",!control ? "驱动不支持" :
+      "当前 "+control.value+" · "+(control.auto ? "自动，未锁定" : control.can_manual ? "手动" : "只读"));
+    const row = make("div",undefined,"row");
+    row.append(headline,read);
+    section.append(row);
+    const value = make("input");
+    value.type = "number";
+    value.setAttribute("aria-label",text+" 手动值");
+    if (control) {
+      for (const key of ["min","max","step","value"]) value[key] = control[key];
+      section.append(make("p","范围 "+control.min+" 至 "+control.max+"，步长 "+control.step));
+    }
+    const auto = make("button","自动"), manual = make("button","应用手动值");
+    manual.setAttribute("aria-label",text+" 应用手动值");
+    auto.setAttribute("aria-label",text+" 自动");
+    auto.disabled = locked || !control?.can_auto;
+    manual.disabled = value.disabled = locked || !control?.can_manual;
+    auto.onclick = () => act("control",{slot:selected,key:name,value:"auto"});
+    manual.onclick = () => {
+      if (value.value === "" || !value.reportValidity()) return;
+      act("control",{slot:selected,key:name,value:value.valueAsNumber});
+    };
+    const edits = make("div",undefined,"row");
+    edits.append(value,manual,auto);
+    section.append(edits);
+    $("control-fields").append(section);
+  }
+}
+function render(info) {
+  state = info;
+  if (!theme) applyTheme(info.theme);
+  $("simulation").hidden = !info.simulated;
+  const {inventory, views} = info;
+  if (!cameras.size) createTiles(inventory.slots);
+  fillInventory(inventory);
+  const live = Object.values(views).filter(view => view.live);
+  const bound = Object.keys(views).length > 0;
+  $("connected").textContent = live.length + "/4 已连接";
+  $("connected").classList.toggle("live",live.length===4);
+  $("device-info").textContent = "实际识别　"+([...new Set(inventory.devices.map(d => d.name))].join("、") || "未发现设备，请检查 USB 和相机权限") +
+    "　·　计划 "+inventory.planned_model;
+  $("step-connect").classList.toggle("done",info.ready);
+  $("connect").textContent = bound ? "关闭预览" : "连接预览";
+  $("connect").disabled = !!info.recording;
+  $("rescan").hidden = bound;
+  $("pair-help").textContent = bound ? "依次遮挡 01 至 04，确认端口与画面一致。" :
+    "按 USB 短编号选择设备。可先连接一路，遮挡镜头核对机位。";
+  for (const [name,tile] of cameras) {
+    $("port-"+name).disabled = bound;
+    updateTile(tile,views[name]);
+  }
+  showSelected();
+  showControls();
+  showNotice();
+}
+poll();

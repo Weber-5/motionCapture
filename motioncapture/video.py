@@ -8,6 +8,7 @@ import av
 import numpy as np
 
 from .geometry import Camera
+from .recording import precise_times
 
 
 @dataclass
@@ -52,13 +53,15 @@ class Track:
         return out
 
 
-def frames(path: Path):
+def frames(path: Path, *, stride=1):
     """Return seconds since the first decoded presentation timestamp and upright BGR."""
+    times = precise_times(Path(path))
     with av.open(str(path)) as video:
         if not video.streams.video:
             raise ValueError(f"No video stream in {path.name}")
         stream = video.streams.video[0]
         start = None
+        count = 0
         for frame in video.decode(stream):
             if frame.pts is None:
                 raise ValueError(f"No presentation timestamp in {path.name}")
@@ -66,10 +69,20 @@ def frames(path: Path):
                 start = frame.pts
             if frame.rotation % 90:
                 raise ValueError(f"Unsupported rotation in {path.name}")
+            t = float((frame.pts - start) * frame.time_base)
+            if times is not None:
+                if count >= len(times) or abs(times[count] - t) > 0.00051:
+                    raise ValueError(f"Timestamp file does not match {path.name}")
+                t = times[count]
+            count += 1
+            if (count - 1) % stride:
+                continue
             image = frame.to_ndarray(format="bgr24")
             if frame.rotation:
                 image = np.ascontiguousarray(np.rot90(image, frame.rotation // 90))
-            yield float((frame.pts - start) * frame.time_base), image
+            yield t, image
+        if times is not None and count != len(times):
+            raise ValueError(f"Truncated video or timestamp file in {path.name}")
 
 
 def infer_track(camera, path, model, *, batch_size=4, limit=None):

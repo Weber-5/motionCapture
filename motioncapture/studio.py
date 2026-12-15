@@ -1,0 +1,237 @@
+"""Loopback-only operator station. No path or device link comes from the browser."""
+
+import json
+import secrets
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .devices import inventory, read_bindings, save_bindings
+from .layout import NAMES
+from .rig import Rig
+
+WEB = Path(__file__).parent / "studio"
+STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/studio.css": ("studio.css", "text/css; charset=utf-8"),
+    "/studio.js": ("studio.js", "text/javascript; charset=utf-8"),
+}
+
+
+class Station:
+    """All changes to an operator's session pass through one serialized action handler."""
+
+    def __init__(self, root, simulate=False):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.rig = Rig(simulate=simulate)
+        self.lock = threading.RLock()
+        self.devices = []
+        self.bindings = {}
+        self.preferences = self.root / "preferences.json"
+        self.theme = "system"
+        self.notice = ""
+        try:
+            if self.preferences.is_file():
+                theme = json.loads(self.preferences.read_text("utf-8")).get("theme")
+                if theme in ("system", "light", "dark"):
+                    self.theme = theme
+            self.bindings = read_bindings(simulate)
+        except (OSError, ValueError, AttributeError):
+            self.notice = "无法读取本地偏好，请重新选择机位和外观。"
+        try:
+            self.devices = self.rig.enumerate()
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.notice = str(exc)
+
+    def snapshot(self):
+        with self.lock:
+            return {
+                **self.rig.status(),
+                "theme": self.theme,
+                "notice": self.notice,
+                "inventory": inventory(self.devices, self.bindings, self.rig.simulate),
+            }
+
+    def _theme(self, theme):
+        if theme not in ("system", "light", "dark"):
+            raise ValueError("Unknown appearance")
+        self.theme = theme
+        try:
+            self.preferences.write_text(json.dumps({"theme": theme}), encoding="utf-8")
+        except OSError:
+            self.notice = "无法保存外观偏好，本次会话仍可使用。"
+
+    def action(self, message):
+        with self.lock:
+            op = message.get("op")
+            if op == "theme":
+                self._theme(message.get("value"))
+            elif op == "rescan":
+                if self.rig.views:
+                    raise ValueError("请先关闭预览再扫描设备")
+                self.devices = self.rig.enumerate()
+                self.notice = ""
+            elif op == "connect":
+                mapping = message.get("bindings")
+                if not isinstance(mapping, dict):
+                    raise ValueError("请选择摄像头")
+                self.rig.connect(mapping)
+                try:
+                    self.devices = [v.device for v in self.rig.views.values()] + [
+                        d for d in self.devices if d.id not in mapping.values()
+                    ]
+                    save_bindings(mapping, self.devices, self.rig.simulate)
+                    self.bindings = mapping
+                    self.notice = ""
+                except Exception:
+                    self.rig.close()
+                    raise
+            elif op == "control":
+                self.rig.set(message.get("slot"), message.get("key"), message.get("value"))
+            elif op in ("disconnect", "exit", "leave"):
+                if op == "disconnect" and self.rig.clip:
+                    raise ValueError("请先停止录制")
+                self.rig.close()
+            else:
+                raise ValueError("无效操作")
+            return self.snapshot()
+
+    def close(self):
+        with self.lock:
+            self.rig.close()
+
+
+class OperatorServer(ThreadingHTTPServer):
+    """A fresh capability in the launch fragment never enters URLs sent to the server."""
+
+    daemon_threads = True
+
+    def __init__(self, station):
+        self.station = station
+        self.token = secrets.token_urlsafe(32)
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.host = f"127.0.0.1:{self.server_port}"
+        self.origin = f"http://{self.host}"
+
+    def server_close(self):
+        super().server_close()
+        self.station.close()
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 5
+
+    def log_message(self, *_):
+        # Never log local data, identifiers or access capabilities.
+        pass
+
+    def _authorized(self):
+        if self.headers.get("Host") != self.server.host:
+            return False
+        if self.headers.get("Origin", self.server.origin) != self.server.origin:
+            return False
+        if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
+            return False
+        if self.command == "GET" and self.path in STATIC:
+            return True
+        return secrets.compare_digest(
+            self.headers.get("X-Motion-Session", "").encode(), self.server.token.encode()
+        )
+
+    def _send(self, content, mime="application/json; charset=utf-8", status=200, **headers):
+        data = (
+            content
+            if isinstance(content, bytes)
+            else json.dumps(
+                content, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+            ).encode("utf-8")
+        )
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; frame-ancestors 'none'; "
+            "script-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
+            "connect-src 'self'; base-uri 'none'; form-action 'none'",
+        )
+        for key, value in headers.items():
+            self.send_header(key, str(value))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _dispatch(self):
+        # Consume a bounded payload before returning 403. On Windows closing a socket
+        # with unread POST data can reset the connection before the client sees it.
+        data = b""
+        if self.command == "POST":
+            length = int(self.headers.get("Content-Length", "-1"))
+            if 0 < length <= 32768:
+                data = self.rfile.read(length)
+        if not self._authorized():
+            self._send({"error": "会话无效，请从本机启动链接重新进入"}, status=403)
+            return
+        station = self.server.station
+        path = urlsplit(self.path).path
+        if self.command == "GET":
+            if path in STATIC:
+                file, mime = STATIC[path]
+                self._send((WEB / file).read_bytes(), mime)
+                return
+            if path == "/api/status":
+                self._send(station.snapshot())
+                return
+            if path.startswith("/api/preview/") and (name := path[13:]) in NAMES:
+                try:
+                    image = station.rig.preview(name)
+                except ValueError:
+                    # A request can be in flight when the operator closes all previews.
+                    self._send(b"", "image/jpeg", 204)
+                else:
+                    self._send(image, "image/jpeg")
+                return
+        elif path == "/api/action":
+            if not data or self.headers.get_content_type() != "application/json":
+                raise ValueError("Expected a JSON action")
+            request = json.loads(data)
+            if not isinstance(request, dict):
+                raise ValueError("Expected an action")
+            reply = station.action(request)
+            if request["op"] == "exit":
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+            self._send(reply)
+            return
+        self._send({"error": "Unknown endpoint"}, status=404)
+
+    def do_GET(self):
+        try:
+            self._dispatch()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+            self._send({"error": str(exc)}, status=400)
+
+    do_POST = do_GET
+
+
+def launch(*, simulate=False, browser=True):
+    root = Path(".local") / ("studio-simulated" if simulate else "studio")
+    with OperatorServer(Station(root, simulate)) as server:
+        url = f"{server.origin}/#{server.token}"
+        print(
+            "MotionCapture | " + ("模拟设备" if simulate else "本机相机") + " | Ctrl+C 退出",
+            flush=True,
+        )
+        if not browser or not webbrowser.open(url):
+            print(url, flush=True)
+        try:
+            server.serve_forever(poll_interval=0.2)
+        except KeyboardInterrupt:
+            pass
