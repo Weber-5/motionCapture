@@ -13,7 +13,7 @@ Start in the repository root. Use `.\.codex\verify.ps1 doctor` and `.\.codex\ver
 | 04 | #5 | `.\.codex\verify.ps1 04` | [Board and calibration](03-calibration.md) via real video inputs |
 | 05 | #6 | `.\.codex\verify.ps1 05` | [LED synchronization](04-timing.md), short gaps, rolling shutter contract |
 | 06 | #7 | `.\.codex\verify.ps1 06` | [ONNX and exports](05-analysis.md), import by `--events` and `--synced` |
-| 07 | #8 | `.\.codex\verify.ps1 07` | [Real offline player](05-analysis.md). Add `-Acceptance` for the Blender GLB and [operator workflow](06-studio.md) |
+| 07 | #8 | `.\.codex\verify.ps1 07` | [Offline 133/168-point Blender rigs](05-analysis.md). Add `-Acceptance` for the [operator workflow and profile selection](06-studio.md) |
 | 08 | #9 | `.\.codex\verify.ps1 08` | All, v1 interface and [real recording prerequisite](02-capture.md). Add `-Take` for a completed real motion directory |
 | Regression | All current | `.\.codex\verify.ps1 all` | Entire pytest collection then all current offline journeys. Add `-Acceptance` for browser controls and `-Native` for enumeration |
 

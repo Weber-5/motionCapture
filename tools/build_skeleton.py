@@ -1,4 +1,4 @@
-"""Build the neutral, articulated MotionCapture display skeleton in Blender.
+"""Build either of the two measured-point MotionCapture rigs in Blender.
 
 Run this as a Blender --background --factory-startup Python script. It creates
 a new scene, exports one rigged GLB and reimports that file in an empty scene.
@@ -12,16 +12,28 @@ import sys
 from pathlib import Path
 
 import bpy
+import numpy as np
 from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+
+from rig_points import add_face, anatomical_pose, hierarchy
+
+from motioncapture.landmarks import point_catalog
 
 
 def options():
     p = argparse.ArgumentParser()
-    p.add_argument("--output", type=Path, default=ROOT / "motioncapture/viewer/skeleton.glb")
-    p.add_argument("--blend", type=Path, default=ROOT / ".local/blender/MotionCapture.blend")
-    return p.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
+    p.add_argument("--anatomy", action="store_true")
+    p.add_argument("--reference", type=Path, default=ROOT / ".local/bio-source/myofullbody.npz")
+    p.add_argument("--output", type=Path)
+    p.add_argument("--blend", type=Path)
+    args = p.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
+    name = "skeleton-anatomy" if args.anatomy else "skeleton"
+    args.output = args.output or ROOT / "motioncapture/viewer" / (name + ".glb")
+    args.blend = args.blend or ROOT / "assets/blender" / (name + ".blend")
+    return args
 
 
 def rest_pose():
@@ -53,6 +65,7 @@ def rest_pose():
             direction = Vector((0.51 * sign, forward, -0.86)).normalized()
             for j, t in enumerate((0.39, 0.66, 0.85, 1.0)):
                 pts[base + 4 * finger + j + 1] = Vector(pts[base]) + direction * length * t
+    add_face(pts, pts["head"])
     return {key: Vector(value) for key, value in pts.items()}
 
 
@@ -69,27 +82,78 @@ def material(name, rgb, metallic, roughness):
 
 
 class Skeleton:
-    def __init__(self):
-        self.points = rest_pose()
+    def __init__(self, source=None):
+        self.anatomy = source is not None
+        self.points = anatomical_pose(source) if self.anatomy else rest_pose()
+        self.catalog = [p for p in point_catalog(self.anatomy) if p["index"] is not None]
+        self.ids = [p["id"] for p in self.catalog]
+        assert set(self.points) == set(self.ids) | {"head", "pelvis_center", "shoulder_center"}
+        if self.anatomy:
+            for name in ("ASIS", "PSIS"):
+                self.points[name.lower() + "_center"] = self.points["synthpose:l_" + name].lerp(
+                    self.points["synthpose:r_" + name], 0.5
+                )
+        self.source = source
         self.vertices = []
         self.faces = []
         self.materials = []
-        self.groups = {}
+        self.groups = {key: [] for key in self.ids}
         self.bindings = {}
+        self.segments = {}
+        self.parts = []
+        for key, (parent, target) in hierarchy(self.ids).items():
+            start = self.points[key]
+            end = self.points[target] if target is not None else start + Vector((0, 0, 0.007))
+            self.bindings["Joint." + str(key)] = {
+                "from": key,
+                "to": target,
+                "kind": "joint",
+                "parent": None if parent is None else "Joint." + str(parent),
+                "start": list(start),
+                "end": list(end),
+            }
 
-    def bone(self, name, a, b, parent=None, kind="link"):
-        start = self.points[a]
-        end = self.points[b] if b is not None else start + Vector((0, 0, 0.022))
-        self.bindings[name] = {
-            "from": a,
-            "to": b,
-            "kind": kind,
-            "parent": parent,
-            "start": [round(v, 7) for v in start],
-            "end": [round(v, 7) for v in end],
+    def segment(self, name, a, b, *, owner=None, refs=(), fallback=None, rigid=False):
+        """Bind a surface to measured frames, without adding any tracking bones.
+
+        A reference pair sets the roll about a->b. Each optional fallback uses
+        its own rest frame, so a change in reference does not rotate the bind pose.
+        """
+        if owner is None:
+            owner = {"pelvis_center": 11, "shoulder_center": 5, "head": 0}.get(a, a)
+        assert owner in self.groups and name not in self.segments
+        poses = [(a, b, refs)] + ([fallback] if fallback else [])
+        drivers = []
+        for first, second, pairs in poses:
+            drivers.append(
+                {
+                    "from": first,
+                    "to": second,
+                    "start": list(self.points[first]),
+                    "end": list(self.points[second]),
+                    "refs": [
+                        {"pair": [u, v], "rest": list(self.points[v] - self.points[u])}
+                        for u, v in pairs
+                    ],
+                }
+            )
+        self.segments[name] = {
+            "name": name,
+            "owner": owner,
+            "drivers": drivers,
+            "rigid": rigid,
+            "index": len(self.segments) + 1,
         }
-        self.groups[name] = []
-        return start, end
+        return self.points[a], self.points[b]
+
+    def assign(self, name, first):
+        if name in self.segments:
+            segment = self.segments[name]
+            key, part = segment["owner"], segment["index"]
+        else:
+            key, part = name, 0
+        self.groups[key].extend(range(first, len(self.vertices)))
+        self.parts.extend([part] * (len(self.vertices) - first))
 
     def lathe(self, name, start, end, profile, material_id, steps=16):
         """Sweep a smoothly varying elliptical cross-section along a local bone."""
@@ -104,7 +168,7 @@ class Skeleton:
                 angle = math.tau * j / steps
                 point = center + rx * math.cos(angle) * right + ry * math.sin(angle) * normal
                 self.vertices.append(tuple(point))
-        self.groups[name].extend(range(first, len(self.vertices)))
+        self.assign(name, first)
         begin = len(self.faces)
         for i in range(len(profile) - 1):
             for j in range(steps):
@@ -116,8 +180,8 @@ class Skeleton:
         self.faces.append(tuple(reversed(range(last, last + steps))))
         self.materials.extend([material_id] * (len(self.faces) - begin))
 
-    def link(self, name, a, b, r0, r1, parent=None, kind="link", rings=16):
-        start, end = self.bone(name, a, b, parent, kind)
+    def link(self, name, a, b, r0, r1, rings=16):
+        start, end = self.segment(name, a, b)
         profile = []
         for t, f in (
             (0, 0.62),
@@ -133,11 +197,9 @@ class Skeleton:
             radius = (r0 * (1 - t) + r1 * t) * f
             profile.append((t, radius, radius, 0))
         self.lathe(name, start, end, profile, 0, rings)
-        return name
 
-    def joint(self, key, radius, parent, *, small=False):
-        name = "Joint." + str(key)
-        center, _ = self.bone(name, key, None, parent, "joint")
+    def joint(self, key, radius, *, small=False, mat=1):
+        center = self.points[key]
         axis = Vector((0, 0, radius))
         rings = 6 if small else 12
         profile = []
@@ -145,11 +207,11 @@ class Skeleton:
             theta = math.pi * (i + 0.03) / (rings + 0.06)
             width = radius * math.sin(theta)
             profile.append(((1 - math.cos(theta)) / 2, width, width, 0))
-        self.lathe(name, center - axis, center + axis, profile, 1, 10 if small else 20)
+        self.lathe(key, center - axis, center + axis, profile, mat, 10 if small else 20)
 
-    def foot(self, side, ankle, heel, toe, parent):
+    def foot(self, side, ankle, heel, toe):
         name = "Foot." + side
-        self.bone(name, heel, toe, parent, "foot")
+        self.segment(name, heel, toe, refs=[(heel, ankle)])
         # The sole follows the heel-to-toe vector. Its arch sits beneath the ankle.
         profile = [
             (-0.09, 0.008, 0.008, 0.004),
@@ -165,14 +227,30 @@ class Skeleton:
             (1.075, 0.006, 0.006, -0.008),
         ]
         self.lathe(name, self.points[heel], self.points[toe], profile, 2, 24)
-        self.link("Talus." + side, ankle, heel, 0.025, 0.024, parent)
+        self.link("Talus." + side, ankle, heel, 0.025, 0.024)
 
     def build(self):
-        trunk = self.link("Spine", "pelvis_center", "shoulder_center", 0.024, 0.019)
-        neck = self.link("Neck", "shoulder_center", "head", 0.033, 0.027, trunk)
-        self.joint("pelvis_center", 0.034, trunk)
-        self.joint("shoulder_center", 0.031, trunk)
-        center, _ = self.bone("Head", "head", None, neck, "head")
+        for key in self.ids:
+            if isinstance(key, str):
+                self.joint(key, 0.009, small=True, mat=3)
+            elif self.anatomy or key < 5 or 17 <= key < 91:
+                radius = 0.003 if 23 <= key < 91 else 0.004 if key >= 91 else 0.008
+                self.joint(key, radius, small=True, mat=2)
+        if self.anatomy:
+            from anatomy import build_anatomy
+
+            build_anatomy(self, self.source)
+            return
+        self.link("Spine", "pelvis_center", "shoulder_center", 0.024, 0.019)
+        self.link("Neck", "shoulder_center", "head", 0.033, 0.027)
+        center, _ = self.segment(
+            "Head",
+            "head",
+            0,
+            refs=[(3, 4), (1, 2)],
+            rigid=True,
+            fallback=("head", "shoulder_center", [(3, 4), (1, 2), (5, 6)]),
+        )
         self.lathe(
             "Head",
             center - Vector((0, 0, 0.128)),
@@ -197,43 +275,39 @@ class Skeleton:
         for i, side in enumerate(("L", "R")):
             shoulder, elbow, wrist, hip, knee, ankle = [n + i for n in (5, 7, 9, 11, 13, 15)]
             toe, little, heel = [n + 3 * i for n in (17, 18, 19)]
-            clavicle = self.link(
-                "Clavicle." + side, "shoulder_center", shoulder, 0.029, 0.031, trunk
-            )
-            pelvis = self.link("Pelvis." + side, "pelvis_center", hip, 0.042, 0.047, trunk)
-            self.link("Trunk." + side, hip, shoulder, 0.032, 0.029, trunk)
-            upper = self.link("UpperArm." + side, shoulder, elbow, 0.034, 0.028, clavicle)
-            forearm = self.link("Forearm." + side, elbow, wrist, 0.030, 0.019, upper)
-            thigh = self.link("Thigh." + side, hip, knee, 0.051, 0.042, pelvis)
-            shank = self.link("Shank." + side, knee, ankle, 0.042, 0.027, thigh)
-            self.foot(side, ankle, heel, toe, shank)
-            self.link("Forefoot." + side, toe, little, 0.016, 0.012, "Foot." + side)
-            for point, radius, parent in (
-                (shoulder, 0.048, clavicle),
-                (elbow, 0.042, upper),
-                (wrist, 0.032, forearm),
-                (hip, 0.059, pelvis),
-                (knee, 0.056, thigh),
-                (ankle, 0.038, shank),
+            self.link("Clavicle." + side, "shoulder_center", shoulder, 0.029, 0.031)
+            self.link("Pelvis." + side, "pelvis_center", hip, 0.042, 0.047)
+            self.link("Trunk." + side, hip, shoulder, 0.032, 0.029)
+            self.link("UpperArm." + side, shoulder, elbow, 0.034, 0.028)
+            self.link("Forearm." + side, elbow, wrist, 0.030, 0.019)
+            self.link("Thigh." + side, hip, knee, 0.051, 0.042)
+            self.link("Shank." + side, knee, ankle, 0.042, 0.027)
+            self.foot(side, ankle, heel, toe)
+            self.link("Forefoot." + side, toe, little, 0.016, 0.012)
+            for point, radius in zip(
+                (shoulder, elbow, wrist, hip, knee, ankle),
+                (0.048, 0.042, 0.032, 0.059, 0.056, 0.038),
             ):
-                self.joint(point, radius, parent)
+                self.joint(point, radius)
             base = 91 + 21 * i
-            palm = self.link("Wrist." + side, wrist, base, 0.022, 0.018, forearm, rings=12)
-            self.joint(base, 0.018, palm, small=True)
+            self.link("Wrist." + side, wrist, base, 0.022, 0.018, rings=12)
+            self.joint(base, 0.018, small=True)
             for finger, label in enumerate(("Thumb", "Index", "Middle", "Ring", "Little")):
-                previous, prior = base, palm
+                previous = base
                 for j in range(4):
                     point = base + 4 * finger + j + 1
                     width = (0.009, 0.0075, 0.0065, 0.0055)[j]
                     name = f"{label}.{j + 1:02}.{side}"
-                    prior = self.link(name, previous, point, width, width * 0.86, prior, rings=10)
-                    self.joint(point, width * 1.25, prior, small=True)
+                    self.link(name, previous, point, width, width * 0.86, rings=10)
+                    self.joint(point, width * 1.25, small=True)
                     previous = point
 
     def realize(self):
         scene = bpy.context.scene
-        armature = bpy.data.armatures.new("MotionCapture")
-        rig = bpy.data.objects.new("MotionCapture Skeleton", armature)
+        title = "RTMW-L + SynthPose-B" if self.anatomy else "RTMW-L"
+        armature = bpy.data.armatures.new(title)
+        rig = bpy.data.objects.new(f"{title} · {len(self.ids)}", armature)
+        armature.display_type = "STICK"
         scene.collection.objects.link(rig)
         rig.select_set(True)
         bpy.context.view_layer.objects.active = rig
@@ -242,18 +316,40 @@ class Skeleton:
             bone = armature.edit_bones.new(name)
             bone.head = spec["start"]
             bone.tail = spec["end"]
+        for name, spec in self.bindings.items():
             if spec["parent"]:
-                bone.parent = armature.edit_bones[spec["parent"]]
+                armature.edit_bones[name].parent = armature.edit_bones[spec["parent"]]
         bpy.ops.object.mode_set(mode="OBJECT")
+        for point in self.catalog:
+            group = "SynthPose" if point["source"] == "SynthPose" else point["group"]
+            coll = armature.collections.get(group) or armature.collections.new(group)
+            bone = armature.bones["Joint." + str(point["id"])]
+            bone["mc_id"] = point["id"]
+            bone["label"] = point["label"]
+            coll.assign(bone)
         mesh = bpy.data.meshes.new("MotionCapture surface")
         mesh.from_pydata(self.vertices, [], self.faces)
-        mesh.validate(verbose=True)
+        if mesh.validate(verbose=True):
+            raise ValueError("Invalid surface topology in source mesh")
         mesh.update()
-        for mat in (
-            material("Satin titanium", (0.40, 0.49, 0.65), 0.32, 0.39),
-            material("Pearl ceramic", (0.82, 0.87, 0.98), 0.09, 0.28),
-            material("Porcelain", (0.64, 0.71, 0.87), 0.15, 0.38),
-        ):
+        # Part 0 is the measured point itself. A positive part number indexes
+        # a segment frame shared by all three corners of a surface triangle.
+        attr = mesh.attributes.new("_MC_SEGMENT", "FLOAT", "POINT")
+        attr.data.foreach_set("value", np.asarray(self.parts, dtype=np.float32))
+        if self.anatomy:
+            palette = (
+                material("Ivory", (0.88, 0.815, 0.697), 0.06, 0.43),
+                material("Articular bone", (0.655, 0.72, 0.82), 0.12, 0.37),
+                material("RTMW-L", (0.023, 0.42, 0.74), 0.18, 0.3),
+                material("SynthPose-B", (1, 0.31, 0.024), 0.16, 0.31),
+            )
+        else:
+            palette = (
+                material("Satin titanium", (0.40, 0.49, 0.65), 0.32, 0.39),
+                material("Pearl ceramic", (0.82, 0.87, 0.98), 0.09, 0.28),
+                material("Porcelain", (0.64, 0.71, 0.87), 0.15, 0.38),
+            )
+        for mat in palette:
             mesh.materials.append(mat)
         for face, index in zip(mesh.polygons, self.materials, strict=True):
             face.material_index = index
@@ -261,14 +357,38 @@ class Skeleton:
         obj = bpy.data.objects.new("Articulated body", mesh)
         scene.collection.objects.link(obj)
         obj.parent = rig
-        for name, indices in self.groups.items():
-            obj.vertex_groups.new(name=name).add(indices, 1.0, "REPLACE")
+        for key, indices in self.groups.items():
+            assert indices
+            obj.vertex_groups.new(name="Joint." + str(key)).add(indices, 1.0, "REPLACE")
         obj.modifiers.new("MotionCapture", "ARMATURE").object = rig
         obj["mc_bindings"] = json.dumps(self.bindings, separators=(",", ":"))
+        obj["mc_segments"] = json.dumps(list(self.segments.values()), separators=(",", ":"))
+        obj["mc_point_ids"] = json.dumps(self.ids, separators=(",", ":"))
+        obj["mc_profile"] = title
+        if self.anatomy:
+            notice = ROOT / "motioncapture/viewer/MyoSim-LICENSE.txt"
+            obj["mc_attribution"] = notice.read_text(encoding="utf-8")
         obj["mc_coordinates"] = "Blender metres, +Z up, facing +Y. glTF stores +Y up."
-        obj.select_set(True)
-        bpy.context.view_layer.objects.active = obj
+        index = bpy.data.texts.new("MotionCapture - point index.txt")
+        index.write(f"{title} / {len(self.ids)} observation controls\n")
+        index.write("Neutral display rig in metres. Segment frames are solved by the player.\n\n")
+        for p in self.catalog:
+            index.write(f"{p['index']:3}    Joint.{p['id']}    {p['label']}    {p['source']}\n")
+        index.use_fake_user = True
+        rig.select_set(False)
         rig.show_in_front = False
+        # Open the editable file facing the body, with the rig and mesh intact.
+        for area in bpy.context.screen.areas:
+            if area.type == "VIEW_3D":
+                view = area.spaces.active
+                view.region_3d.view_location = (0, 0, 0.87)
+                view.region_3d.view_rotation = Vector((0.1, -1, -0.06)).to_track_quat("-Z", "Y")
+                view.region_3d.view_distance = 2.5
+                view.region_3d.view_perspective = "ORTHO"
+                view.shading.color_type = "MATERIAL"
+                view.shading.show_cavity = True
+                view.overlay.show_floor = False
+                view.overlay.show_cursor = False
         return len(armature.bones), len(mesh.vertices)
 
 
@@ -279,7 +399,14 @@ def main():
     for path in (args.output, args.blend):
         path.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    model = Skeleton()
+    source = None
+    if args.anatomy:
+        from prepare_anatomy import REVISION
+
+        with np.load(args.reference, allow_pickle=False) as data:
+            assert data["revision"].item() == REVISION
+            source = dict(data)
+    model = Skeleton(source)
     model.build()
     bones, vertices = model.realize()
     bpy.context.preferences.filepaths.save_version = 0
@@ -288,6 +415,7 @@ def main():
         filepath=str(args.output.resolve()),
         export_format="GLB",
         export_extras=True,
+        export_attributes=True,
         export_yup=True,
         export_animations=False,
         export_skins=True,
@@ -304,8 +432,12 @@ def main():
     (body,) = [o for o in bpy.context.scene.objects if o.type == "MESH"]
     assert set(rig.data.bones.keys()) == set(model.bindings)
     assert len(body.data.vertices) >= vertices and body.find_armature() == rig
-    assert len(body.vertex_groups) == bones and len(body.data.materials) == 3
+    assert len(body.vertex_groups) == bones == len(model.ids)
+    assert len(body.data.materials) == (4 if args.anatomy else 3)
     assert json.loads(body["mc_bindings"]) == model.bindings
+    assert json.loads(body["mc_point_ids"]) == model.ids
+    assert json.loads(body["mc_segments"]) == list(model.segments.values())
+    assert "_MC_SEGMENT" in body.data.attributes
     print(
         f"Verified Blender GLB round trip: {bones} bones, {vertices} vertices, "
         f"{len(body.data.polygons)} triangles, {len(body.data.materials)} materials."

@@ -8,7 +8,7 @@ from contextlib import chdir
 from zipfile import ZipFile
 
 import numpy as np
-from harness import Blocked, dump, require
+from harness import BASE, Blocked, dump, lease, require
 from journeys import NAMES
 
 
@@ -94,6 +94,8 @@ def studio(run):
     with chdir(run.work), sync_playwright() as pw:
         station = Station(run.work / "station", True)
         shutil.copytree(folder, station.library.results / "demo")
+        basic = run.out / "sample-basic"
+        shutil.copytree(basic, station.library.results / "basic")
         station.library.refresh()
         with OperatorServer(station) as server:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -127,6 +129,16 @@ def studio(run):
                     )
 
                 expect(page.locator("#simulation")).to_be_visible()
+                click("设置")
+                profiles = page.locator("#anatomy")
+                expect(profiles).to_have_value("basic")
+                expect(profiles).to_contain_text("基础 133 点")
+                profiles.select_option("anatomical")
+                expect(profiles).to_have_value("anatomical")
+                expect(profiles).to_contain_text("解剖 168 点")
+                shot("pose-profiles")
+                profiles.select_option("basic")
+                click("关闭设置")
                 for name, d in zip(NAMES, VIRTUAL):
                     page.locator("#port-" + name).select_option(d.id)
                 click("连接预览")
@@ -183,7 +195,8 @@ def studio(run):
                 click("回放与导出")
                 scene = page.locator("#mc-scene")
                 expect(scene).to_have_attribute("data-renderer", "blender-glb")
-                expect(scene).to_have_attribute("data-bones", "121")
+                expect(scene).to_have_attribute("data-bones", "168")
+                expect(scene).to_have_attribute("data-asset", "skeleton-anatomy.glb")
                 page.get_by_role("slider", name="播放位置").fill("50")
                 scene.click(position=_shoulder(scene, folder, 50))
                 expect(button("左肩")).to_have_attribute("aria-pressed", "true")
@@ -230,11 +243,83 @@ def studio(run):
                         all(bundle.read(n) == (folder / n).read_bytes() for n in bundle.namelist()),
                         "Archive data changed",
                     )
+                click("关闭导出")
+                trial = page.locator("#mc-trial")
+                trial.select_option("basic")
+                expect(scene).to_have_attribute("data-bones", "133")
+                expect(scene).to_have_attribute("data-asset", "skeleton.glb")
+                expect(page.locator("#mc-layer")).to_be_hidden()
+                page.locator("#mc-scrub").fill("50")
+                shot("playback-basic")
+                click("导出数据")
+                with page.expect_download() as download:
+                    click("当前帧全部点位 CSV")
+                with download.value.path().open(encoding="utf-8-sig", newline="") as f:
+                    basic_rows = list(csv.DictReader(f))
+                _check_csv(basic_rows, basic, 50)
+                click("关闭导出")
+                trial.select_option("demo")
+                expect(scene).to_have_attribute("data-bones", "168")
+                expect(page.locator("#mc-layer")).to_be_visible()
+                page.get_by_placeholder("搜索关节").fill("左膝内侧")
+                click("左膝内侧")
+                expect(page.locator("#mc-point-info")).to_contain_text("l_mknee")
+                expect(page.locator("#mc-markers")).to_be_checked()
+                shot("playback-anatomy")
+                before = scene.screenshot()
+                click("放大所选点位")
+                expect(page.locator("#mc-zoom")).to_have_attribute("aria-pressed", "true")
+                require(scene.screenshot() != before, "Joint close-up did not change the camera")
+                page.locator("#mc-scrub").fill("50")
+                expect(page.locator("#mc-point-info")).to_contain_text("l_mknee")
+                shot("playback-knee")
+                click("复位视角")
+                expect(page.locator("#mc-zoom")).to_have_attribute("aria-pressed", "false")
+                # Drive both solves via the actual settings selector. Staged
+                # public inputs only, independent of both CLI export folders.
+                solves = []
+                with lease(BASE / "inference.lock"):
+                    for choice, count in [("basic", 133), ("anatomical", 168)]:
+                        click("设置")
+                        profiles.select_option(choice)
+                        page.locator("#provider").select_option(run.device)
+                        click("解析已缓存的公开样例")
+                        expect(button("取消解析")).to_be_visible()
+                        expect(button("取消解析")).to_be_hidden(timeout=600000)
+                        require(not station.notice, station.notice)
+                        expect(button("查看回放")).to_be_visible()
+                        click("查看回放")
+                        expect(scene).to_have_attribute("data-bones", str(count))
+                        expect(trial).to_have_value(station.result["id"])
+                        entry = station.result["metrics"]
+                        provider = (
+                            "CUDAExecutionProvider"
+                            if run.device == "cuda"
+                            else "CPUExecutionProvider"
+                        )
+                        require(entry["provider"] == provider, "Wrong provider for studio solve")
+                        require(entry["anatomy"] == (count == 168), "Wrong pose model")
+                        require(
+                            ("SynthPose-B" in entry["models"]) == (count == 168),
+                            "Wrong weights for selected pose model",
+                        )
+                        require(entry["frames"] == 100, "Missing studio poses")
+                        solves.append(
+                            {
+                                "bones": count,
+                                "provider": entry["provider"],
+                                "models": list(entry["models"]),
+                                "frames": entry["frames"],
+                            }
+                        )
+                        shot("studio-solve-" + str(count))
                 require(not errors and not external, "Browser errors or external requests")
                 return {
                     "actions": len(actions),
                     "csv_points": len(rows),
-                    "bones": 121,
+                    "basic_csv_points": len(basic_rows),
+                    "bones": [168, 133, 168],
+                    "solves": solves,
                     "renderer": "blender-glb",
                     "external": external,
                 }

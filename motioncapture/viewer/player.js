@@ -1,11 +1,35 @@
 "use strict";
 
+function motionAsset(data) {
+  const ids = data.point_ids,
+    count = ids?.quality?.length;
+  const name = count === 168 ? "skeleton-anatomy.glb" : "skeleton.glb";
+  if (
+    (count !== 133 && count !== 168) ||
+    data.anatomy !== (count === 168) ||
+    (data.skeleton !== undefined && data.skeleton !== name)
+  )
+    throw Error("解析方式和骨架点数不匹配，请检查回放文件。");
+  const points = data.catalog.points.filter((p) => p.index !== null);
+  const positionIds = new Set([...ids.p, ...ids.face]);
+  if (
+    points.length !== count ||
+    positionIds.size !== count ||
+    ids.p.length + ids.face.length !== count ||
+    points.some((p, i) => p.index !== i || p.id !== ids.quality[i] || !positionIds.has(p.id)) ||
+    ids.d.some((id) => positionIds.has(id))
+  )
+    throw Error("解析点位编号有遗漏或重复，请检查回放文件。");
+  return name;
+}
+
 function mountMotionPlayer(root, data, host = null) {
   if (!data?.point_ids || !data.catalog?.points || !data.frames?.length || !data.cameras?.length) {
     root.textContent = "此文件缺少点位编号映射或回放数据，无法可靠识别原始点位。请用原始录像重新导出。";
     return null;
   }
   const { frames, cameras, catalog, point_ids: ids } = data;
+  const asset = motionAsset(data);
   const el = (id) => root.querySelector("#mc-" + id);
   const all = (s) => [...root.querySelectorAll(s)];
   const end = frames.length - 1,
@@ -55,6 +79,8 @@ function mountMotionPlayer(root, data, host = null) {
     yaw: homeYaw,
     pitch: 0.16,
     markers: false,
+    allPoints: false,
+    zoom: false,
     rate: 0.5,
   };
   function labelFor(id) {
@@ -78,6 +104,10 @@ function mountMotionPlayer(root, data, host = null) {
     labelFor,
     angleText,
     skeleton: host?.skeleton || embeddedSkeleton(),
+    pointIds: ids.quality,
+    rendererStatus(ok) {
+      el("fallback").hidden = ok;
+    },
     dark: false,
     angleValue,
     quality,
@@ -93,6 +123,10 @@ function mountMotionPlayer(root, data, host = null) {
     }
   }
   const stage = createMotionScene(scene, model);
+  scene.dataset.asset = asset;
+  scene.dataset.points = ids.quality.length;
+  el("model-name").textContent = data.anatomy ? "解剖骨架 · 168 点" : "基础骨架 · 133 点";
+  el("model-name").title = data.anatomy ? "YOLOX + RTMW-L + SynthPose-B" : "YOLOX + RTMW-L";
   const graph = createMotionCurve(el("curve"), model);
   const scheme = matchMedia("(prefers-color-scheme: dark)");
   const prefKey = "motioncapture-appearance-v1";
@@ -134,6 +168,8 @@ function mountMotionPlayer(root, data, host = null) {
     if ([0.25, 0.5, 1, 2].includes(s.rate)) state.rate = s.rate;
     state.details = !!s.details;
     state.markers = !!data.anatomy && !!s.markers;
+    state.allPoints = !!s.allPoints;
+    state.zoom = !!s.zoom;
     state.quantity = s.quantity === "position" || !metrics.has(state.id) ? "position" : "angle";
   }
   function theme(choice) {
@@ -215,8 +251,7 @@ function mountMotionPlayer(root, data, host = null) {
     state.quantity = metrics.has(id) ? "angle" : "position";
     const refresh = previous !== state.group || oldSearch !== state.search || fromCanvas;
     if (refresh) options();
-    el("markers").checked = state.markers;
-    update();
+    layout();
     if (fromCanvas) {
       const target = optionButtons.find((entry) => entry.id === id)?.button;
       if (target) target.scrollIntoView({ block: "nearest" });
@@ -317,6 +352,8 @@ function mountMotionPlayer(root, data, host = null) {
     };
   }
   function updateMeasurement(frame) {
+    const measured = stage.validPoints;
+    setText(el("coverage"), "本帧有效 " + measured + " / " + ids.quality.length);
     const id = state.id,
       item = points.get(id),
       definition = metrics.get(id);
@@ -324,6 +361,7 @@ function mountMotionPlayer(root, data, host = null) {
       derived = item.source === "derived",
       isAngle = state.quantity === "angle";
     const title = labelFor(id);
+    el("zoom").disabled = !xyz && !state.zoom;
     const m = qualityAt(frame, id);
     const source = derived
       ? "派生 · " + item.rule
@@ -428,13 +466,18 @@ function mountMotionPlayer(root, data, host = null) {
     el("joints").hidden = !body;
     el("cameras").hidden = body;
     el("turn").hidden = !body;
+    el("profile").hidden = !body;
+    el("points").setAttribute("aria-pressed", state.allPoints);
+    el("zoom").setAttribute("aria-pressed", state.zoom);
+    el("plus").toggleAttribute("hidden", state.zoom);
     el("cam-title").textContent = rig ? "相机位置" : "二维关键点";
     el("markers").checked = state.markers;
     el("rate").value = String(state.rate);
-    el("caption").textContent = body ? "三维骨架" : rig ? "俯视图 · 米" : "同步关键点";
+    el("caption").textContent = body ? el("model-name").title : rig ? "俯视图 · 米" : "同步关键点";
     el("hint").textContent = body
-      ? (stage.isGLB ? "Blender GLB · " : "基础骨架 · WebGL 不可用 · ") +
-        (state.markers ? "橙色为解剖标志点 · 拖动旋转视角" : "点选关节 · 拖动旋转视角")
+      ? [state.allPoints && "绿色为 RTMW 点", state.markers && "橙色为解剖标志点", "点选关节 · 拖动旋转视角"]
+          .filter(Boolean)
+          .join(" · ")
       : rig
         ? "扇形示意水平视场"
         : "蓝色已采纳 · 橙色未采纳";
@@ -507,6 +550,16 @@ function mountMotionPlayer(root, data, host = null) {
     layout();
     save();
   };
+  el("points").onclick = () => {
+    state.allPoints = !state.allPoints;
+    layout();
+    save();
+  };
+  el("zoom").onclick = () => {
+    state.zoom = !state.zoom;
+    layout();
+    save();
+  };
   el("back").onclick = () => go(state.index - 1);
   el("next").onclick = () => go(state.index + 1);
   el("play").onclick = () => {
@@ -523,7 +576,8 @@ function mountMotionPlayer(root, data, host = null) {
   el("reset").onclick = () => {
     state.yaw = homeYaw;
     state.pitch = 0.16;
-    update();
+    state.zoom = false;
+    layout();
     save();
   };
   scene.onpointerdown = (e) => {
@@ -606,8 +660,10 @@ function embeddedSkeleton() {
 }
 
 if (document.getElementById("mc-payload")) {
-  mountMotionPlayer(
-    document.getElementById("mc-player"),
-    JSON.parse(document.getElementById("mc-payload").textContent),
-  );
+  const root = document.getElementById("mc-player");
+  try {
+    mountMotionPlayer(root, JSON.parse(document.getElementById("mc-payload").textContent));
+  } catch (error) {
+    root.textContent = "无法载入回放。" + error.message;
+  }
 }

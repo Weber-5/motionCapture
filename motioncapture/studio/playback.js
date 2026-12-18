@@ -7,7 +7,8 @@ let playback = null,
   attached = "",
   busyResult = "",
   lastResult = "";
-let template, skeleton;
+let template;
+const skeletons = new Map();
 function playerTheme(mode) {
   playback?.theme(mode);
 }
@@ -30,8 +31,12 @@ async function viewExport(id) {
         surface.append(sheet);
       });
     }
-    if (!skeleton) skeleton = await (await request("skeleton.glb")).arrayBuffer();
     const payload = await (await request("result/" + encodeURIComponent(id))).json();
+    if (busyResult !== id) return;
+    // Select only a trusted local asset, also for schema-2 results saved
+    // before they included a skeleton filename. Never fetch a path from JSON.
+    const asset = motionAsset(payload);
+    if (!skeletons.has(asset)) skeletons.set(asset, await (await request(asset)).arrayBuffer());
     if (busyResult !== id) return;
     const fragment = make("template");
     fragment.innerHTML = template;
@@ -46,6 +51,8 @@ async function viewExport(id) {
       name:
         value.trial +
         " · " +
+        (value.anatomy ? "168 点" : "133 点") +
+        " · " +
         (value.source === "Pose2Sim" ? "公开" : value.source === "simulated" ? "模拟" : "USB") +
         " · " +
         key,
@@ -54,7 +61,7 @@ async function viewExport(id) {
       current: id,
       trials,
       theme: document.documentElement.dataset.theme,
-      skeleton,
+      skeleton: skeletons.get(asset),
       select: selectResult,
       directory: async () => {
         const response = await request("action", { op: "open-output", name: id });

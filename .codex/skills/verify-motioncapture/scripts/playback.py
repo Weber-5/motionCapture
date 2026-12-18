@@ -8,7 +8,7 @@ from itertools import islice
 
 import av
 import numpy as np
-from harness import Blocked, digest, dump, require
+from harness import HERE, Blocked, digest, dump, require
 from journeys import NAMES
 
 BENDS = {
@@ -160,7 +160,7 @@ def import_clips(run, generated):
     require(digest(run.work / "synced/angles.csv") == before, "Existing export was changed")
 
 
-def reference(run, imports):
+def reference(run, imports, both):
     dest = run.out / "sample"
     args = [
         "demo",
@@ -190,6 +190,15 @@ def reference(run, imports):
         "Coverage disagrees with stored observations",
     )
     summary["provider"] = provider
+    if both:
+        basic = run.out / "sample-basic"
+        log, _ = run.cli(
+            "demo-basic", "demo", "--device", run.device, "--refine-frames", "50", "--output", basic
+        )
+        require(provider in log and "SynthPose-B" not in log, "Wrong base profile")
+        summary["basic"] = inspect_export(basic, 100, False)
+        with np.load(basic / "capture.npz") as a, np.load(dest / "capture.npz") as b:
+            np.testing.assert_array_equal(a["time_s"], b["time_s"])
     if imports:
         import_clips(run, dest)
         summary["solve_modes"] = ["--synced", "--events"]
@@ -233,11 +242,16 @@ def player(run, acceptance):
                 page.screenshot(path=output / (name + ".png"), full_page=True)
                 (output / (name + ".aria.txt")).write_text(card.aria_snapshot(), encoding="utf-8")
 
+            check_profile(page, 168, target.parent, events)
             shot("01-open")
             if acceptance:
                 check_v1(page, shot, events)
             else:
                 inspect_player(page, shot, events, target.parent)
+            basic = run.out / "sample-basic"
+            page.goto((basic / "review.html").as_uri(), wait_until="load")
+            check_profile(page, 133, basic, events)
+            shot("06-basic")
             require(not errors, f"Page errors: {errors}")
             require(requests and set(requests) == {"file"}, f"Unexpected request types: {requests}")
         finally:
@@ -247,6 +261,32 @@ def player(run, acceptance):
                 {"actions": events, "requests": requests, "page_errors": errors},
             )
     return {"actions": len(events), "requests": requests, "page_errors": errors}
+
+
+def check_profile(page, count, folder, events):
+    from playwright.sync_api import expect
+
+    canvas = page.locator("#mc-scene")
+    expect(canvas).to_have_attribute("data-renderer", "blender-glb")
+    expect(canvas).to_have_attribute("data-bones", str(count))
+    expect(canvas).to_have_attribute("data-points", str(count))
+    expect(page.locator("#mc-model-name")).to_contain_text(f"{count} 点")
+    expect(page.locator("#mc-layer")).to_be_visible(visible=count == 168)
+    with np.load(folder / "capture.npz", allow_pickle=False) as data:
+        valid = np.isfinite(data["xyz_m"]).all(axis=2).sum(axis=1)
+    page.locator("#mc-scrub").fill("50")
+    expect(page.locator("#mc-coverage")).to_have_text(f"本帧有效 {valid[50]} / {count}")
+    expect(canvas).to_have_attribute("data-renderer", "blender-glb")
+    before = canvas.screenshot()
+    toggle = page.locator("#mc-points")
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-pressed", "true")
+    require(canvas.screenshot() != before, "RTMW point layer did not change the image")
+    toggle.click()
+    expect(page.locator("#mc-scrub")).to_have_value("50")
+    evidence = page.evaluate((HERE / "rig_checks.js").read_text("utf-8"))
+    require(evidence["bones"] == count, "Wrong control count")
+    events.append({"profile": evidence, "valid_frame_51": int(valid[50])})
 
 
 def inspect_player(page, shot, events, folder):

@@ -92,6 +92,7 @@ def revision():
 
 def sources():
     files = [ROOT / "pyproject.toml", ROOT / "uv.lock"]
+    files.extend(sorted((ROOT / "assets/blender").glob("*.blend")))
     for folder in ("motioncapture", "native", "tests", ".codex", "tools"):
         files.extend(
             p

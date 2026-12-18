@@ -32,7 +32,23 @@
       <canvas id="mc-scene" role="img" tabindex="0" aria-label="三维骨架与相机视角"></canvas>
       <div class="mc-viewtools">
         <span id="mc-caption">三维骨架</span>
-        <div id="mc-turn" role="group" aria-label="旋转视角">
+        <div id="mc-turn" role="group" aria-label="三维视图工具">
+          <button type="button" id="mc-points" aria-pressed="false" title="显示或隐藏 RTMW-L 的 133 个识别点">
+            RTMW 点位
+          </button>
+          <button
+            type="button"
+            id="mc-zoom"
+            aria-label="放大所选点位"
+            aria-pressed="false"
+            title="放大所选点位，再次点击返回全身"
+          >
+            <svg viewBox="0 0 24 24">
+              <circle cx="10" cy="10" r="7" />
+              <path d="m15 15 6 6M6.5 10h7" />
+              <path id="mc-plus" d="M10 6.5v7" />
+            </svg>
+          </button>
           <button type="button" id="mc-ccw" aria-label="向左旋转 30 度">
             <svg viewBox="0 0 24 24"><path d="M4 9a9 9 0 1 1 1.4 8M4 3v6h6" /></svg>
           </button>
@@ -43,6 +59,11 @@
             <svg viewBox="0 0 24 24"><path d="M20 9a8.5 8.5 0 1 0 .4 5M20 3v6h-6" /></svg>
           </button>
         </div>
+      </div>
+      <div id="mc-profile">
+        <strong id="mc-model-name"></strong>
+        <span id="mc-coverage"></span>
+        <span id="mc-fallback" hidden>WebGL 不可用 · 线框简图</span>
       </div>
       <div id="mc-hint">拖动旋转视角</div>
     </div>

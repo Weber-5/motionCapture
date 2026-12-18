@@ -16,9 +16,38 @@ function createMotionScene(scene, model) {
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const mid = (a, b) => a && b && a.map((x, i) => (x + b[i]) / 2);
   let targets = [];
-  const mesh = model.skeleton ? createBlenderRenderer(model.skeleton) : null;
-  scene.dataset.renderer = mesh ? "blender-glb" : "canvas";
-  if (mesh) scene.dataset.bones = mesh.count;
+  const rig = model.skeleton ? loadMotionSkeleton(model.skeleton, model.pointIds) : null;
+  let validPoints = 0,
+    disposed = false,
+    lastFrame = null,
+    retried = false;
+  let mesh = rig && createBlenderRenderer(rig, recover);
+  function rendererStatus(ok) {
+    scene.dataset.renderer = ok ? "blender-glb" : "canvas";
+    if (ok) scene.dataset.bones = mesh.count;
+    else delete scene.dataset.bones;
+    model.rendererStatus(ok);
+  }
+  rendererStatus(!!mesh);
+  // A browser can replace the graphics device just after the first draw.
+  // Retry once with the decoded asset. Never label the canvas fallback as GLB.
+  function recover() {
+    if (disposed) return;
+    mesh = null;
+    rendererStatus(false);
+    requestAnimationFrame(() => {
+      if (disposed) return;
+      if (!retried) {
+        retried = true;
+        mesh = createBlenderRenderer(rig, recover);
+        rendererStatus(!!mesh);
+      }
+      if (lastFrame && state.mode === "body") {
+        targets = [];
+        drawBody(lastFrame);
+      }
+    });
+  }
   const links = [
     [5, 6],
     [5, 7],
@@ -113,23 +142,29 @@ function createMotionScene(scene, model) {
     if (w < 4 || h < 4) return;
     const p = Object.create(null);
     for (const { id } of points.values()) p[id] = position(frame, id);
+    validPoints = model.pointIds.reduce((n, id) => n + (p[id] ? 1 : 0), 0);
     const center = p.pelvis_center || p.shoulder_center || Object.values(p).find(Boolean);
     if (!center) {
       label(ctx, "此帧缺少有效的多视角观测", w / 2, h / 2, palette.label);
       return;
     }
-    // A fixed vertical reference preserves squat height and stance changes. Horizontal
-    // centring follows the subject only; no change to world-space coordinates.
+    // Full-body view preserves squat height. The optional close-up moves the
+    // camera, never the data. Missing points revert to the full-body view.
+    const selected = state.id,
+      definition = metrics.get(selected);
+    const close = state.zoom && p[selected];
+    const cameraCenter = close || [center[0], center[1], model.viewHeight];
     const cs = Math.cos(state.yaw),
       sn = Math.sin(state.yaw);
     const ys = Math.sin(state.pitch),
       yc = Math.cos(state.pitch);
-    const scale = Math.max(1, Math.min((w - 46) / 2.24, (h - 56) / (model.viewHeight * 2 + 0.2)));
+    const baseScale = Math.max(1, Math.min((w - 46) / 2.24, (h - 56) / (model.viewHeight * 2 + 0.2)));
+    const scale = baseScale * (close ? 3 : 1);
     const project = (v) => {
       if (!v) return null;
-      const x = v[0] - center[0],
-        y = v[1] - center[1],
-        z = v[2] - model.viewHeight;
+      const x = v[0] - cameraCenter[0],
+        y = v[1] - cameraCenter[1],
+        z = v[2] - cameraCenter[2];
       const depth = sn * x - cs * y;
       const d = yc * depth + ys * z;
       const factor = (scale * 5) / Math.max(2.6, 5 - d);
@@ -164,22 +199,21 @@ function createMotionScene(scene, model) {
     ctx.fillStyle = shadow;
     ctx.fillRect(-scale, -scale, 2 * scale, 2 * scale);
     ctx.restore();
-    const selected = state.id,
-      definition = metrics.get(selected);
-    const unit = clamp(scale / 245, 0.6, 2.4);
-    p.head = mid(p[3], p[4]) || mid(p[1], p[2]) || p[0];
+    const unit = clamp(baseScale / 245, 0.6, 2.4);
+    motionPivots(p);
     const rendered = mesh?.draw(
       ctx,
       w,
       h,
       p,
-      selected,
+      state,
       definition,
-      [center[0], center[1], model.viewHeight],
+      cameraCenter,
       scale,
       [cs, sn, ys, yc],
       model.dark,
     );
+    if (!rendered && scene.dataset.renderer !== "canvas") rendererStatus(false);
     const shapes = [];
     function bone(a, b, width) {
       if (rendered) return;
@@ -248,13 +282,20 @@ function createMotionScene(scene, model) {
     }
     shapes.sort((a, b) => a.depth - b.depth);
     for (const shape of shapes) shape.paint();
-    if (state.group === "头颈" && (state.details || state.search)) {
+    if (state.allPoints || (state.group === "头颈" && (state.details || state.search))) {
       for (let i = 23; i < 91; i++)
         if (q[i]) {
-          dot(ctx, q[i], 1.4 * unit, palette.label);
+          dot(ctx, q[i], 1.4 * unit, state.allPoints ? palette.teal : palette.label);
           targets.push({ p: q[i], id: i, r: 4 });
         }
     }
+    if (state.allPoints)
+      for (const id of model.pointIds) {
+        if (!Number.isInteger(id) || (id >= 23 && id < 91) || !q[id]) continue;
+        const radius = (id < 23 ? 2.8 : 1.6) * unit;
+        dot(ctx, q[id], radius + 0.9, palette.paper);
+        dot(ctx, q[id], radius, palette.teal);
+      }
     if (state.markers)
       for (const item of points.values()) {
         const v = q[item.id];
@@ -394,11 +435,15 @@ function createMotionScene(scene, model) {
   }
 
   return {
-    isGLB: !!mesh,
+    get validPoints() {
+      return validPoints;
+    },
     dispose() {
+      disposed = true;
       mesh?.dispose();
     },
     draw(frame) {
+      lastFrame = frame;
       targets = [];
       if (!scene.clientWidth || !scene.clientHeight) return;
       if (state.mode === "body") drawBody(frame);

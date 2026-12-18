@@ -628,7 +628,16 @@ details {
 #numbers strong {
   text-align: right;
 }
-#anatomy,
+.model-choice {
+  display: grid;
+  gap: 0.5rem;
+  margin-block: 1rem;
+}
+#anatomy {
+  min-width: 0;
+  width: 100%;
+  text-overflow: ellipsis;
+}
 #flip {
   width: 1.15rem;
   height: 1.15rem;

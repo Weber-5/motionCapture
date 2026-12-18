@@ -32,6 +32,24 @@ BODY = (
 )
 GROUPS = ("头颈", "躯干", "上肢", "下肢", "手部", "足部")
 MIDPOINTS = {"shoulder_center": (5, 6), "pelvis_center": (11, 12)}
+# The stable machine IDs are kept separately from these searchable UI labels.
+MARKER_LABELS = {
+    "shoulder": "肩标志点",
+    "lelbow": "肘外侧",
+    "melbow": "肘内侧",
+    "lwrist": "腕外侧",
+    "mwrist": "腕内侧",
+    "ASIS": "髂前上棘",
+    "PSIS": "髂后上棘",
+    "knee": "膝外侧",
+    "mknee": "膝内侧",
+    "ankle": "外踝",
+    "mankle": "内踝",
+    "5meta": "第五跖骨",
+    "toe": "足趾标志点",
+    "big_toe": "大脚趾标志点",
+    "calc": "跟骨标志点",
+}
 JOINTS = {
     "left_elbow": (5, 7, 9),
     "right_elbow": (6, 8, 10),
@@ -151,8 +169,9 @@ def point_catalog(anatomy=False):
                 if any(s in marker for s in ("meta", "toe", "calc"))
                 else "下肢"
             )
+            prefix = "左" if side == "left" else "右"
             add(
-                label or (("左" if side == "left" else "右") + " · " + marker),
+                label or prefix + MARKER_LABELS[marker[1:].lstrip("_")],
                 group,
                 id="synthpose:" + marker,
                 source="SynthPose",

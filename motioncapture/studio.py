@@ -17,7 +17,7 @@ from .calibration import board_outline, board_svg
 from .devices import inventory, read_bindings, save_bindings
 from .layout import NAMES
 from .library import Library, fingerprint
-from .review import SKELETON, UI, player_script
+from .review import SKELETONS, UI, player_script
 from .rig import Rig
 from .setup_rig import SetupRig
 from .sync import correct_frames, review_led, valid_pixel
@@ -485,9 +485,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/player-template":
                 self._send((UI / "player.html").read_bytes(), "text/plain; charset=utf-8")
                 return
-            if path == "/api/skeleton.glb":
-                self._send(SKELETON.read_bytes(), "model/gltf-binary")
-                return
+            for model in SKELETONS.values():
+                if path == "/api/" + model.name:
+                    self._send(model.read_bytes(), "model/gltf-binary")
+                    return
             if path.startswith("/api/result/"):
                 self._send(station.library.payload(path.removeprefix("/api/result/")))
                 return

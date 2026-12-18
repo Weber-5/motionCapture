@@ -10,6 +10,8 @@ from .landmarks import ANGLES, MIDPOINTS, catalog
 
 UI = Path(__file__).parent / "viewer"
 SKELETON = UI / "skeleton.glb"
+ANATOMICAL_SKELETON = UI / "skeleton-anatomy.glb"
+SKELETONS = {133: SKELETON, 168: ANATOMICAL_SKELETON}
 PAYLOAD_OPEN = '<script id="mc-payload" type="application/json">'
 ANGLE_ORDER = [2, 3, 0, 1, 4, 5, 6, 7]  # Retain the original player knee/elbow order.
 
@@ -68,7 +70,11 @@ def review_data(capture):
 def write_review(
     capture, output: Path, *, demo=False, fragment=False, simulated=False, trial=None, check=None
 ):
-    mapping = catalog(capture.geometry.xyz.shape[1] > 133)
+    count = capture.geometry.xyz.shape[1]
+    if count not in SKELETONS:
+        raise ValueError(f"没有适配 {count} 点的 Blender 骨架，请使用 133 或 168 点解析。")
+    anatomy = count == 168
+    mapping = catalog(anatomy)
     ids = [point["id"] for point in mapping["points"] if point["index"] is not None]
     meta = {
         "schema": 2,
@@ -84,7 +90,8 @@ def write_review(
         "source": "Pose2Sim" if demo else "模拟采集" if simulated else "本地采集",
         "trial": trial,
         "time_origin_s": float(capture.time[0]),
-        "anatomy": capture.geometry.xyz.shape[1] > 133,
+        "anatomy": anatomy,
+        "skeleton": SKELETONS[count].name,
         "cameras": [
             {
                 "name": c.name,
@@ -112,7 +119,7 @@ def write_review(
         f.write(markup)
         f.write("<style>" + css + "</style>")
         f.write('<script id="mc-glb" type="application/octet-stream">')
-        f.write(base64.b64encode(SKELETON.read_bytes()).decode("ascii"))
+        f.write(base64.b64encode(SKELETONS[count].read_bytes()).decode("ascii"))
         f.write("</script>")
         f.write(PAYLOAD_OPEN)
         f.write(json.dumps(meta, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")[:-1])

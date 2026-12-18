@@ -116,6 +116,7 @@ def doctor(device):
     import onnxruntime
 
     from motioncapture.__main__ import parser
+    from motioncapture.review import SKELETONS
 
     require(Path(sys.executable).resolve() == APP.resolve(), "Wrong project Python")
     require(sys.version_info[:2] in ((3, 11), (3, 12)), "Expected Python 3.11 or 3.12")
@@ -166,6 +167,13 @@ def doctor(device):
     ):
         require(command in parser().format_help(), f"Missing CLI command {command}")
     print("public assets", inspect_seeds(), "SHA-256 verified")
+    for count, model in SKELETONS.items():
+        require(model.is_file() and model.read_bytes()[:4] == b"glTF", f"Missing GLB: {model.name}")
+        source = ROOT / "assets/blender" / (model.stem + ".blend")
+        require(
+            source.is_file() and source.stat().st_size > 0, f"Missing Blender source: {source.name}"
+        )
+        print("Blender", count, model.name, digest(model)[:12])
     print("native worker", "present" if (ROOT / ".local/native/uvc.exe").is_file() else "not built")
     print("free space GiB", round(shutil.disk_usage(ROOT).free / 2**30, 2))
     print("READY for", device, "verification. Stage 06 exercises the actual inference provider.")
@@ -268,7 +276,7 @@ def drive(run, args):
         def inference():
             with lease(BASE / "inference.lock"):
                 seed(run)
-                return reference(run, imports=stage != "07")
+                return reference(run, imports=stage != "07", both=stage != "06")
 
         run.check("demo-and-exports", inference)
     if complete or stage == "07":

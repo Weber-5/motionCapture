@@ -58,7 +58,7 @@ async function startAnalysis(demo) {
   await act("solve", {
     demo,
     device: $("provider").value,
-    anatomy: $("anatomy").checked,
+    anatomy: $("anatomy").value === "anatomical",
     flip: $("flip").checked,
   });
 }
@@ -76,6 +76,7 @@ $("summary").onclick = () => {
     out.append(row);
   };
   add("实际后端", m.provider);
+  add("解析骨架", m.anatomy ? "解剖 · 168 点" : "基础 · 133 点");
   add("重建帧数 / 片长", m.frames + " / " + m.duration_s.toFixed(3) + " s");
   add("解码与推理 / 三维重建", m.decode_and_inference_s + " s / " + m.geometry_s + " s");
   add("全程离线解析", m.total_s + " s");

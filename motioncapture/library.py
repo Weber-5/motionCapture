@@ -47,7 +47,11 @@ class Library:
             if data.get("simulated") is self.simulated and data.get("stage") == "motion"
         }
         self.exports = {
-            folder.name: {"trial": str(data.get("trial") or "动作"), "source": data.get("source")}
+            folder.name: {
+                "trial": str(data.get("trial") or "动作"),
+                "source": data.get("source"),
+                "anatomy": data.get("anatomy") is True,
+            }
             for folder, data in _entries(self.results, METRICS)
             if data.get("source") in ("Pose2Sim", "simulated" if self.simulated else "usb")
             and all(

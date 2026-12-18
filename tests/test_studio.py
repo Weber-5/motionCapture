@@ -7,6 +7,7 @@ import pytest
 
 from motioncapture.devices import VIRTUAL
 from motioncapture.layout import NAMES
+from motioncapture.review import SKELETONS
 from motioncapture.studio import OperatorServer, Station
 
 
@@ -31,6 +32,11 @@ def test_local_api_requires_current_session_and_same_origin(scratch, monkeypatch
             auth = {"X-Motion-Session": server.token, "Content-Type": "application/json"}
             assert request("GET", "/")[0] == 200
             assert request("GET", "/api/status")[0] == 403
+            for asset in SKELETONS.values():
+                path = "/api/" + asset.name
+                assert request("GET", path)[0] == 403
+                assert request("GET", path, **auth) == (200, asset.read_bytes())
+            assert request("GET", "/api/unknown.glb", **auth)[0] == 404
             assert request("GET", "/api/status", Host="example.com", **auth)[0] == 403
             assert request("GET", "/api/status", Origin="null", **auth)[0] == 403
             assert request("GET", "/../.local", **auth)[0] == 404

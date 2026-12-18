@@ -181,7 +181,13 @@
           <option value="cpu">CPU</option>
         </select></label
       >
-      <label class="row">额外 35 个 SynthPose 标志点<input type="checkbox" id="anatomy" /></label>
+      <label class="model-choice"
+        >解析方式与回放骨架
+        <select id="anatomy">
+          <option value="basic">基础 133 点 · YOLOX + RTMW-L</option>
+          <option value="anatomical">解剖 168 点 · YOLOX + RTMW-L + SynthPose-B</option>
+        </select>
+      </label>
       <label class="row">镜像增强（增加耗时）<input type="checkbox" id="flip" /></label>
       <button id="demo" class="wide primary">解析已缓存的公开样例</button>
       <p>
