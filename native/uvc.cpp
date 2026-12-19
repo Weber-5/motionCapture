@@ -74,6 +74,8 @@ static std::vector<ComPtr<IMFActivate>> enumerate() {
 struct Source {
     ComPtr<IMFMediaSource> media;
     ComPtr<IMFSourceReader> reader;
+    bool yuy2 = false;
+    UINT32 stride = 1920 * 2;
     ~Source() {
         reader.Reset();
         if (media) media->Shutdown();
@@ -81,7 +83,9 @@ struct Source {
 };
 
 // Never treat a nearby number such as 29.96 as a supported nominal rate.
-static bool describe(IMFMediaType* type, const char* kind) {
+enum class Mode { unsupported, mjpeg, yuy2 };
+
+static Mode describe(IMFMediaType* type, const char* kind) {
     UINT32 w = 0, h = 0, n = 0, d = 0;
     GUID format{};
     type->GetGUID(MF_MT_SUBTYPE, &format);
@@ -91,8 +95,10 @@ static bool describe(IMFMediaType* type, const char* kind) {
         format == MFVideoFormat_YUY2 ? "YUY2" : format == MFVideoFormat_NV12 ? "NV12" :
         format == MFVideoFormat_H264 ? "H264" : "other";
     std::cout << kind << ' ' << codec << ' ' << w << ' ' << h << ' ' << n << ' ' << d << '\n';
-    return format == MFVideoFormat_MJPG && w == 1920 && h == 1080 && d != 0 &&
-        (n == 30ULL * d || 1001ULL * n == 30000ULL * d);
+    if (w != 1920 || h != 1080 || !d || (n != 30ULL * d && 1001ULL * n != 30000ULL * d))
+        return Mode::unsupported;
+    if (format == MFVideoFormat_MJPG) return Mode::mjpeg;
+    return format == MFVideoFormat_YUY2 ? Mode::yuy2 : Mode::unsupported;
 }
 
 static void open_stream(Source& src, IMFActivate* device) {
@@ -105,27 +111,35 @@ static void open_stream(Source& src, IMFActivate* device) {
     constexpr DWORD all = static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS);
     check(src.reader->SetStreamSelection(all, FALSE), "Deselect streams");
     check(src.reader->SetStreamSelection(index, TRUE), "Select video");
-    std::vector<ComPtr<IMFMediaType>> candidates;
+    std::vector<ComPtr<IMFMediaType>> candidates, raw;
     for (DWORD i = 0; ; ++i) {
         ComPtr<IMFMediaType> type;
         const HRESULT hr = src.reader->GetNativeMediaType(index, i, &type);
         if (hr == MF_E_NO_MORE_TYPES) break;
         check(hr, "Query native video modes");
-        if (describe(type.Get(), "M")) candidates.push_back(type);
+        const Mode mode = describe(type.Get(), "M");
+        if (mode == Mode::mjpeg) candidates.push_back(type);
+        if (mode == Mode::yuy2) raw.push_back(type);
     }
-    if (candidates.empty()) throw std::runtime_error("Native MJPEG 1920x1080 at 30 fps unavailable");
+    // Keep JPEG passthrough even when a USB driver lists YUY2 first.
+    candidates.insert(candidates.end(), raw.begin(), raw.end());
+    if (candidates.empty()) throw std::runtime_error("Native MJPEG or YUY2 1920x1080 at 30 fps unavailable");
     HRESULT selected = E_FAIL;
     for (auto& type : candidates) {
         selected = src.reader->SetCurrentMediaType(index, nullptr, type.Get());
         if (FAILED(selected)) continue;
         ComPtr<IMFMediaType> actual;
         check(src.reader->GetCurrentMediaType(index, &actual), "Read active video mode");
-        if (!describe(actual.Get(), "A"))
-            throw std::runtime_error("Active mode differs from required MJPEG 1920x1080 at 30 fps");
+        const Mode active = describe(actual.Get(), "A");
+        if (active == Mode::unsupported)
+            throw std::runtime_error("Expected native MJPEG/YUY2 1920x1080 at 30 fps");
+        src.yuy2 = active == Mode::yuy2;
+        if (src.yuy2)
+            src.stride = MFGetAttributeUINT32(actual.Get(), MF_MT_DEFAULT_STRIDE, 1920 * 2);
         std::cout.flush();
         return;
     }
-    check(selected, "Select native MJPEG");
+    check(selected, "Select native MJPEG or YUY2");
 }
 
 // Standard UVC controls. Both Windows interfaces use bit 0 for auto and bit 1 for manual.
@@ -215,7 +229,7 @@ static void pump(Source& src) {
         LONGLONG pts = 0;
         ComPtr<IMFSample> sample;
         check(src.reader->ReadSample(VIDEO_INDEX, 0,
-                                     nullptr, &flags, &pts, &sample), "Read MJPEG frame");
+                                     nullptr, &flags, &pts, &sample), "Read video frame");
         const auto arrival = host_ns();
         if (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM |
                      MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED | MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED)) {
@@ -227,11 +241,13 @@ static void pump(Source& src) {
             first = false;
         }
         ComPtr<IMFMediaBuffer> data;
-        check(sample->ConvertToContiguousBuffer(&data), "Get JPEG buffer");
+        check(sample->ConvertToContiguousBuffer(&data), "Get video buffer");
         BYTE* pixels = nullptr;
         DWORD size = 0;
-        check(data->Lock(&pixels, nullptr, &size), "Lock JPEG frame");
-        std::cout << "F " << pts * 100LL << " " << arrival << " " << size << "\n";
+        check(data->Lock(&pixels, nullptr, &size), "Lock video frame");
+        std::cout << (src.yuy2 ? "Y " : "F ") << pts * 100LL << " " << arrival << " " << size;
+        if (src.yuy2) std::cout << " " << (size == 1920 * 1080 * 2 ? 1920 * 2 : src.stride);
+        std::cout << "\n";
         std::cout.write(reinterpret_cast<const char*>(pixels), size);
         data->Unlock();
         if (!std::cout.flush()) return;

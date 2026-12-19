@@ -32,7 +32,7 @@ VIRTUAL = [Device("Virtual OV2720", f"simulation:{i}") for i in range(4)]
 def supported(mode):
     rate = mode.get("rate")
     return (
-        mode.get("format") == "MJPEG"
+        mode.get("format") in ("MJPEG", "YUY2")
         and mode.get("size") == list(SIZE)
         and isinstance(rate, (list, tuple))
         and len(rate) == 2
@@ -51,7 +51,12 @@ def _native_match(actual, native):
     return (
         actual is not None
         and supported(actual)
-        and any(supported(m) and Fraction(*m["rate"]) == Fraction(*actual["rate"]) for m in native)
+        and any(
+            supported(m)
+            and m["format"] == actual["format"]
+            and Fraction(*m["rate"]) == Fraction(*actual["rate"])
+            for m in native
+        )
     )
 
 
@@ -194,7 +199,7 @@ def probe(device):
         modes = ", ".join(mode_label(m) for m in ([actual] if actual else native))
         raise RuntimeError(
             f"{error or 'Camera mode unavailable'} | actual: {modes or 'unknown'} | "
-            "required: native MJPEG 1920x1080 30/1 or 30000/1001 fps"
+            "required: native MJPEG/YUY2 1920x1080 30/1 or 30000/1001 fps"
         )
     return {"native": native, "actual": actual}
 
@@ -216,8 +221,37 @@ def validate_setting(controls, name, value):
         raise ValueError(f"Invalid value or unsupported manual mode for {name}")
 
 
+def _read_yuy2(stream, size, stride):
+    """Convert one packed 4:2:2 frame, excluding driver padding, to the recording codec."""
+    import cv2
+    import numpy as np
+
+    width, height = SIZE
+    if not width * 2 <= stride <= 16 * 1024 * 1024 // height or size != stride * height:
+        raise RuntimeError("Invalid YUY2 size or row stride")
+    raw = stream.read(size)
+    if len(raw) != size:
+        raise RuntimeError("Camera returned an incomplete YUY2 frame")
+    rows = np.frombuffer(raw, np.uint8).reshape(height, stride)
+    packed = rows[:, : width * 2].reshape(height, width, 2)
+    bgr = cv2.cvtColor(packed, cv2.COLOR_YUV2BGR_YUY2)
+    ok, jpeg = cv2.imencode(
+        ".jpg",
+        bgr,
+        [
+            cv2.IMWRITE_JPEG_QUALITY,
+            95,
+            cv2.IMWRITE_JPEG_SAMPLING_FACTOR,
+            cv2.IMWRITE_JPEG_SAMPLING_FACTOR_422,
+        ],
+    )
+    if not ok:
+        raise RuntimeError("YUY2 to JPEG conversion failed")
+    return jpeg.tobytes()
+
+
 class CameraPipe:
-    """Line-oriented commands and status, with binary, length-delimited MJPEG payloads."""
+    """Pass native JPEG packets through and convert raw YUY2 at the input boundary."""
 
     def __init__(self, output, commands):
         self.output, self.commands = output, commands
@@ -246,7 +280,7 @@ class CameraPipe:
                 self.mode = _mode(body)
                 if not _native_match(self.mode, self.native):
                     raise RuntimeError(
-                        f"Actual {mode_label(self.mode)}, expected native MJPEG "
+                        f"Actual {mode_label(self.mode)}, expected native MJPEG/YUY2 "
                         "1920x1080 30/1 or 30000/1001 fps"
                     )
             elif key == "C":
@@ -254,7 +288,14 @@ class CameraPipe:
                 self.revision += 1
             elif key == "W":
                 self.warning = body
+            elif key == "Y":
+                if self.mode is None or self.mode["format"] != "YUY2":
+                    raise RuntimeError("Unexpected YUY2 packet for selected mode")
+                source_ns, host_ns, size, stride = map(int, body.split())
+                return source_ns, host_ns, _read_yuy2(self.output, size, stride)
             elif key == "F":
+                if self.mode and self.mode["format"] != "MJPEG":
+                    raise RuntimeError("Unexpected MJPEG packet for selected mode")
                 source_ns, host_ns, size = map(int, body.split())
                 if not 4 <= size <= 16 * 1024 * 1024:
                     raise RuntimeError("Invalid JPEG size reported by device")

@@ -6,6 +6,7 @@ An operator checks four images and control values, starts and stops a take, and 
 
 - `preview-group` uses four virtual devices, checks 960 × 540 previews and per-device control readback.
 - `start-stop` writes four independent full-resolution MJPEG videos and timing files.
+- Stage 02 also feeds synthetic EV-style YUY2 frames through the phone adapter. Check row padding, color order, preview, duplicate frames and recovery, mixed MJPEG/YUY2 calibration, timestamps and LED alignment. The source modes remain distinct in the manifest. Physical Wi-Fi timing requires a separate field test.
 - `bad-take` covers an invalid format, a time reversal, short or mismatched files and repeated destinations.
 - `field-take` reads an existing real take without opening a camera or copying the participant video.
 

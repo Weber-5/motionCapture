@@ -65,9 +65,9 @@ class SetupRig:
         self.path = self.candidate = None
         self.squares[stage] = square_mm
 
-    def compute(self, clip):
+    def compute(self, clip, *, progress=None):
         if clip.stage == "intrinsics":
-            return fit_usb_lenses(clip.root, self.squares[clip.stage])
+            return fit_usb_lenses(clip.root, self.squares[clip.stage], progress=progress)
         return fit_usb_floor(self.lenses, clip.root, self.squares[clip.stage])
 
     def accept(self, stage, result):

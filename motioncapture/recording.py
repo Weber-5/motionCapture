@@ -1,4 +1,4 @@
-"""Remux untouched MJPEG packets and publish only closed, independently verified takes."""
+"""Mux JPEG packets (native or converted from YUY2) and verify closed takes."""
 
 import json
 import os
@@ -89,6 +89,10 @@ class _Writer:
         folder.mkdir()
         self.name = folder.name
         self.rate = Fraction(*mode["rate"])
+        self.check_repeats = mode["format"] == "YUY2"
+        self.previous = None
+        self.last_change_ns = 0
+        self.repeated = self.longest_repeat_ns = 0
         self.path = folder / f"{stage}.mkv"
         self.timing = stack.enter_context(
             self.path.with_suffix(".timestamps.csv").open("x", encoding="ascii", newline="")
@@ -118,6 +122,15 @@ class _Writer:
         packet.pts = packet.dts = source_ns - (self.stamps[0][0] if self.count else source_ns)
         packet.duration = round(NS / self.rate)
         self.file.mux(packet)
+        if self.check_repeats:
+            if jpeg == self.previous:
+                self.repeated += 1
+                self.longest_repeat_ns = max(
+                    self.longest_repeat_ns, source_ns - self.last_change_ns
+                )
+            else:
+                self.previous = jpeg
+                self.last_change_ns = source_ns
         self.timing.write(f"{source_ns},{host_ns}\n")
         self.stamps.append((source_ns, host_ns))
         self.hash.update(jpeg)
@@ -130,8 +143,14 @@ class _Writer:
         stamps = np.asarray(self.stamps, dtype=np.int64)
         if not np.array_equal(timestamps(self.path), stamps):
             raise ValueError(f"{self.name}: timestamps changed while writing")
+        stats = _stats(stamps, self.rate)
+        if self.check_repeats:
+            stats.update(
+                repeated_frames=self.repeated,
+                max_repeat_ms=round(self.longest_repeat_ns / 1e6, 3),
+            )
         return {
-            **_stats(stamps, self.rate),
+            **stats,
             "bytes": self.nbytes,
             "video_bytes": self.path.stat().st_size,
             "packets_sha256": self.hash.hexdigest(),
@@ -238,10 +257,10 @@ class Clip:
         if stage not in STAGES:
             raise ValueError("Unknown recording stage")
         if not _valid_devices(devices):
-            raise ValueError("Bind four distinct USB devices to cam01 through cam04")
+            raise ValueError("Bind four distinct video devices to cam01 through cam04")
         modes = dict.fromkeys(NAMES, STANDARD_MODE) if modes is None else modes
         if not _valid_modes(modes) or type(simulated) is not bool:
-            raise ValueError("Expected four measured MJPEG 1920x1080 modes at 30 fps")
+            raise ValueError("Expected four measured MJPEG/YUY2 1920x1080 modes at 30 fps")
         self.root, self.stage = Path(root), stage
         self.info = {
             "schema": 2,

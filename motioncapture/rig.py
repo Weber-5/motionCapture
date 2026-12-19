@@ -22,6 +22,7 @@ class _View:
         self.device = device
         self.source = source
         self.jpeg = None
+        self.last_change = None
         self.times = deque(maxlen=60)
         self.sizes = deque(maxlen=60)
         self.error = ""
@@ -57,6 +58,13 @@ class _View:
         self.check_readback()
         dt = self.times[-1] - self.times[0] if len(self.times) > 1 else 0
         error = self.error or ("Camera timeout" if self.timed_out(time.monotonic()) else "")
+        # A virtual camera may keep issuing fresh timestamps for a static
+        # connection screen. Keep preview open so the phone can reconnect.
+        unchanged = bool(
+            self.jpeg
+            and self.source.mode["format"] == "YUY2"
+            and (self.last_change is None or time.monotonic() - self.last_change > FRAME_TIMEOUT)
+        )
         return {
             "id": self.device.id,
             "name": self.device.name,
@@ -67,6 +75,7 @@ class _View:
             "warning": self.warning or self.source.warning,
             "pending": bool(self.pending),
             "error": error,
+            "unchanged": unchanged,
             "live": self.jpeg is not None and not error,
         }
 
@@ -123,7 +132,7 @@ class Rig:
                         return
                     for name, view in self.views.items():
                         if view.timed_out(time.monotonic()):
-                            self._fail(name, RuntimeError("Camera timeout. Check USB cable."))
+                            self._fail(name, RuntimeError("相机超时，请检查 USB 或手机视频连接。"))
                             return
         finally:
             self._release()
@@ -152,7 +161,7 @@ class Rig:
                 stamp, arrival, jpeg = view.source.read()
                 if not view.times:
                     if not view.source.mode or not supported(view.source.mode):
-                        raise ValueError("Expected native MJPEG 1920x1080 at 30 fps")
+                        raise ValueError("Expected native MJPEG/YUY2 1920x1080 at 30 fps")
                     frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
                     if frame is None or frame.shape[::-1] != SIZE:
                         raise ValueError("Expected a decodable 1920x1080 MJPEG frame")
@@ -161,8 +170,14 @@ class Rig:
                         return
                     if view.times and stamp <= view.times[-1]:
                         raise ValueError("Camera clock did not increase")
-                    view.jpeg = jpeg
                     view.last = time.monotonic()
+                    if (
+                        view.source.mode["format"] == "YUY2"
+                        and view.jpeg is not None
+                        and jpeg != view.jpeg
+                    ):
+                        view.last_change = view.last
+                    view.jpeg = jpeg
                     view.times.append(stamp)
                     view.sizes.append(len(jpeg))
                     view.check_readback()
@@ -272,7 +287,9 @@ class Rig:
                 if self.clip and self.guide_start is not None
                 else None,
                 "ready": set(views) == set(NAMES)
-                and all(v["live"] and not v["pending"] for v in views.values()),
+                and all(
+                    v["live"] and not v["pending"] and not v["unchanged"] for v in views.values()
+                ),
                 "simulated": self.simulate,
                 "failure": self.failure,
             }
@@ -298,6 +315,9 @@ class Rig:
     def start(self, path, stage, *, rois=None, trial=None, rig_sha256=None):
         with self.lock:
             state = self.status()
+            for slot, view in state["views"].items():
+                if view["unchanged"]:
+                    raise ValueError(f"{slot} 画面未更新，请确认手机已连接并在镜头前移动。")
             if self.clip or not state["ready"]:
                 raise ValueError("Wait for four live previews and stop any existing recording")
             if not self.capacity(path)["enough"]:

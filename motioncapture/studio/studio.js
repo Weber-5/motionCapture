@@ -39,7 +39,16 @@ async function request(path, body) {
   return response;
 }
 function showNotice() {
-  const notice = error || state?.failure || state?.notice || "";
+  const still = Object.entries(state?.views || {})
+    .filter(([, v]) => v.unchanged)
+    .map(([name]) => name);
+  const notice =
+    error ||
+    state?.failure ||
+    state?.notice ||
+    (still.length
+      ? still.join("、") + " 画面未更新。请检查视频源，使用 EV 时确认手机已连接并在镜头前挥手。"
+      : "");
   $("notice").textContent = notice;
   $("notice").hidden = !notice;
 }
@@ -217,7 +226,9 @@ function updateTile(tile, view) {
   tile.el.classList.toggle("live", !!ok);
   tile.adjust.disabled = !ok || !!state.job;
   tile.fps.textContent = ok
-    ? "采集 " + view.fps.toFixed(1) + " · 预览 " + (tile.rate || "—") + " fps"
+    ? view.unchanged
+      ? "画面未更新"
+      : "采集 " + view.fps.toFixed(1) + " · 预览 " + (tile.rate || "—") + " fps"
     : view?.error
       ? "已中断"
       : view
@@ -261,7 +272,9 @@ function showSelected() {
   if (!state) return;
   const view = state.views[selected];
   $("selected-label").textContent = cameras.get(selected).label + (view ? "　" + view.name : "");
-  $("selected-mode").textContent = view ? modeLabel(view.mode) : "连接后可核对实际模式与参数";
+  $("selected-mode").textContent = view
+    ? modeLabel(view.mode) + (view.mode?.format === "YUY2" ? " · 转存 MJPEG" : "")
+    : "连接后可核对实际模式与参数";
   $("camera-settings").disabled = !view?.live || !!state.job;
   showQuality();
 }
@@ -275,7 +288,7 @@ $("connect").onclick = () => {
   }
   if (!Object.keys(bindings).length) return fail(Error("请选择至少一个机位，再连接预览。"));
   if (new Set(Object.values(bindings)).size !== Object.keys(bindings).length) {
-    return fail(Error("同一台设备不能占用两个机位，请核对 USB 短编号。"));
+    return fail(Error("同一台设备不能占用两个机位，请核对设备短编号。"));
   }
   act("connect", { bindings });
 };
@@ -570,6 +583,17 @@ $("inspect").onclick = () => {
           " 帧。",
       ),
     );
+    if (s.repeated_frames !== undefined)
+      list.append(
+        make(
+          "p",
+          "连续重复 " +
+            s.repeated_frames +
+            " 帧（累计），最长画面不变 " +
+            s.max_repeat_ms +
+            " ms。请结合 LED 对时和实际动作复核。",
+        ),
+      );
   }
   $("files").showModal();
 };
@@ -595,8 +619,10 @@ function render(info) {
   $("rescan").hidden = bound;
   $("rescan").disabled = !!info.job;
   $("pair-help").textContent = bound
-    ? "依次遮挡 01 至 04，确认端口与画面一致。"
-    : "按 USB 短编号选择设备。可先连接一路，遮挡镜头核对机位。";
+    ? Object.values(views).some((v) => v.mode?.format === "YUY2")
+      ? "请遮挡各镜头核对机位。手机应固定横屏、关闭镜像和美颜，换手机或切换镜头后请重新标定。"
+      : "依次遮挡 01 至 04，确认端口与画面一致。"
+    : "按短编号选择设备。使用手机时，先在 EV 中连接电脑，再为对应机位选择 EV Camera Pro。";
   for (const [name, tile] of cameras) {
     $("port-" + name).disabled = bound;
     updateTile(tile, views[name]);

@@ -148,10 +148,15 @@ class Station:
     def _stop(self):
         clip = self.rig.detach()
 
+        def progress(label):
+            with self.lock:
+                if self.job:
+                    self.job["label"] = label
+
         def process():
             info = clip.finish()
             result = (
-                self.calibration.compute(clip)
+                self.calibration.compute(clip, progress=progress)
                 if clip.stage != "motion"
                 else review_led(clip.root, info)
             )

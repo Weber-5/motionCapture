@@ -80,7 +80,11 @@ def test_explicit_slot_bindings_never_select_an_integrated_camera(scratch, monke
         ("MJPEG", 1920, 1080, 2996, 100, False),
         ("MJPEG", 1280, 720, 30, 1, False),
         ("MJPEG", 1920, 1080, 5, 1, False),
-        ("YUY2", 1920, 1080, 30, 1, False),
+        ("YUY2", 1920, 1080, 30, 1, True),
+        ("YUY2", 1920, 1080, 30000, 1001, True),
+        ("YUY2", 1080, 1920, 30, 1, False),
+        ("YUY2", 1920, 1080, 25, 1, False),
+        ("NV12", 1920, 1080, 30, 1, False),
         ("MJPEG", 1920, 1080, 0, 0, False),
     ],
 )
@@ -94,7 +98,11 @@ def test_native_and_opened_mode_both_required(monkeypatch, fmt, w, h, n, d, ok):
     pipe = devices.CameraPipe(io.BytesIO(data), None)
     if ok:
         assert devices.probe(camera)["actual"]["rate"] == [n, d]
-        pipe.read()
+        if fmt == "YUY2":
+            with pytest.raises(RuntimeError, match="Unexpected MJPEG"):
+                pipe.read()
+        else:
+            pipe.read()
         assert pipe.mode == pipe.native[0]
     else:
         with pytest.raises(RuntimeError, match="1920x1080"):
@@ -102,6 +110,9 @@ def test_native_and_opened_mode_both_required(monkeypatch, fmt, w, h, n, d, ok):
         with pytest.raises(RuntimeError, match="1920x1080"):
             pipe.read()
     result.stdout = "M YUY2 1920 1080 5 1\nA MJPEG 1920 1080 30 1\n"
+    with pytest.raises(RuntimeError, match="native"):
+        devices.probe(camera)
+    result.stdout = "M MJPEG 1920 1080 30 1\nA YUY2 1920 1080 30 1\n"
     with pytest.raises(RuntimeError, match="native"):
         devices.probe(camera)
 

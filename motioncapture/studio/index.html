@@ -67,7 +67,7 @@
           <button id="step-floor" aria-label="地面标定">地面标定</button>
         </div>
         <section id="pairing">
-          <p id="pair-help">按 USB 短编号选择设备。可先连接一路，遮挡镜头核对机位。</p>
+          <p id="pair-help">按短编号选择设备，遮挡镜头核对机位。</p>
           <div id="ports"></div>
           <button id="rescan">重新扫描</button>
           <button id="connect" class="primary wide">连接预览</button>
@@ -174,7 +174,8 @@
         <button aria-label="关闭设置">×</button>
       </form>
       <p id="planned"></p>
-      <p>固定 1920 × 1080 MJPEG，30 fps 档，纯视频。请现场核对相机及端口。</p>
+      <p>1920 × 1080，30 或 29.97 fps，纯视频。优先使用 MJPEG，YUY2 输入将转为 MJPEG。</p>
+      <p>安卓手机与电脑在同一 Wi-Fi 下打开 EV 虚拟摄像头。连接后横屏固定后置主摄，在设备连接页重新扫描，选择 EV Camera Pro。更换手机、镜头或裁切方式后请重新标定。</p>
       <label class="row"
         >离线推理后端<select id="provider">
           <option value="cuda">CUDA · 优先</option>

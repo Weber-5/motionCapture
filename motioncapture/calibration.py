@@ -127,11 +127,13 @@ def board_outline(jpeg, lens=None):
     return {"corners": len(obj), "outline": np.round(points, 1).tolist()}
 
 
-def _board_views(path, *, stride, limit, lens=None, varied=False):
+def _board_views(path, *, stride, limit, lens=None, varied=False, progress=None):
     detectors = _detectors(lens)
     views = []
     size = None
-    for _, image in frames(path, stride=stride):
+    for i, (_, image) in enumerate(frames(path, stride=stride)):
+        if progress and i % 10 == 0:
+            progress(i * stride + 1, len(views))
         if size and size != image.shape[1::-1]:
             raise ValueError(f"Resolution changed in {path}")
         size = image.shape[1::-1]
@@ -152,7 +154,7 @@ def _board_views(path, *, stride, limit, lens=None, varied=False):
         views.append(found)
     if not views:
         raise ValueError(
-            f"{path.parent.name}: No usable ChArUco views in {path.name}. 请检查板面、清晰度和遮挡后重拍。"
+            f"{path.parent.name}: No usable ChArUco views in {path.name}. 未识别到可用标定板，请检查是否有实时画面、板面清晰度及遮挡。"
         )
     if limit and len(views) > limit:
         views = [views[i] for i in np.linspace(0, len(views) - 1, limit, dtype=int)]
@@ -206,12 +208,14 @@ class Lens:
         return self.K, self.distortion
 
 
-def fit_lens(folder, *, usb=False, square_mm=45):
+def fit_lens(folder, *, usb=False, square_mm=45, progress=None):
     """Use the measured A3 pattern scale and limit the fit to a spread of sample times."""
     if not 0 < square_mm < np.inf:
         raise ValueError("请填入实测 A3 格长（mm）")
     source = folder / "intrinsics.mkv" if usb else recording(folder, "intrinsics")
-    size, views = _board_views(source, stride=6 if usb else 12, limit=40 if usb else 60, varied=usb)
+    size, views = _board_views(
+        source, stride=6 if usb else 12, limit=40 if usb else 60, varied=usb, progress=progress
+    )
     if usb and size != SIZE:
         raise ValueError(f"{folder.name}: USB intrinsics require 1920x1080")
     if len(views) < 12:
@@ -374,12 +378,19 @@ class LensSet:
     metadata: dict
 
 
-def fit_usb_lenses(root, square_mm=45):
+def fit_usb_lenses(root, square_mm=45, *, progress=None):
     info = load_clip(root, "intrinsics")
     lenses = {}
+
+    def report(frame, views):
+        total = info["streams"][name]["frames"]
+        progress(f"镜头标定 · {name} · 第 {frame}/{total} 帧 · 已检出 {views} 个有效视图")
+
     for name in NAMES:
         try:
-            lenses[name] = fit_lens(root / name, usb=True, square_mm=square_mm)
+            lenses[name] = fit_lens(
+                root / name, usb=True, square_mm=square_mm, progress=report if progress else None
+            )
         except cv2.error as exc:
             raise ValueError(f"{name}: 镜头标定未收敛，请检查清晰度和倾角并重拍") from exc
     metadata = {k: info[k] for k in ("devices", "modes", "fps", "simulated")}

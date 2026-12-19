@@ -28,7 +28,7 @@ from harness import (
 
 TESTS = {
     "01": ["test_layout.py", "test_devices.py"],
-    "02": ["test_rig.py", "test_devices.py", "test_studio.py"],
+    "02": ["test_rig.py", "test_devices.py", "test_studio.py", "test_phone.py"],
     "03": ["test_recording.py", "test_rig.py"],
     "04": [
         "test_usb_calibration.py",
