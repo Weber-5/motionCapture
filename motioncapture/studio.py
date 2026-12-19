@@ -1,4 +1,4 @@
-"""Loopback-only operator station. No path or device link comes from the browser."""
+"""Loopback-only operator UI. Camera paths stay local. Phone targets are validated LAN IPs."""
 
 import json
 import os
@@ -19,6 +19,7 @@ from .layout import NAMES
 from .library import Library, fingerprint
 from .review import SKELETONS, UI, player_script
 from .rig import Rig
+from .rng_lens import Phone, discover_phones, inspect_phone
 from .setup_rig import SetupRig
 from .sync import correct_frames, review_led, valid_pixel
 from .video import recorded_frame
@@ -29,6 +30,7 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/studio.css": ("studio.css", "text/css; charset=utf-8"),
     "/studio.js": ("studio.js", "text/javascript; charset=utf-8"),
+    "/phones.js": ("phones.js", "text/javascript; charset=utf-8"),
     "/timing.js": ("timing.js", "text/javascript; charset=utf-8"),
     "/analysis.js": ("analysis.js", "text/javascript; charset=utf-8"),
     "/playback.js": ("playback.js", "text/javascript; charset=utf-8"),
@@ -59,6 +61,16 @@ class Station:
         self.preferences = self.root / "preferences.json"
         self.theme = "system"
         self.notice = ""
+        self.phone_file = self.root / "phone-settings.json"
+        self.phone_settings = {}
+        if not simulate and self.phone_file.is_file():
+            try:
+                saved = json.loads(self.phone_file.read_text(encoding="utf-8"))
+                if not isinstance(saved, dict):
+                    raise TypeError("Invalid phone settings")
+                self.phone_settings = saved
+            except (OSError, ValueError, TypeError):
+                self.notice = "无法读取手机设置，请重新选择手机镜头。"
         try:
             if self.preferences.is_file():
                 theme = json.loads(self.preferences.read_text("utf-8")).get("theme")
@@ -70,7 +82,7 @@ class Station:
         try:
             self.devices = self.rig.enumerate()
         except (OSError, ValueError, RuntimeError) as exc:
-            self.notice = str(exc)
+            self.notice = f"本地摄像头枚举失败，仍可在机位参数中添加 Wi-Fi 手机。{exc}"
 
     def snapshot(self):
         with self.lock:
@@ -282,6 +294,61 @@ class Station:
         except OSError:
             self.notice = "无法保存外观偏好，本次会话仍可使用。"
 
+    def _phone(self, op, message):
+        if self.rig.simulate:
+            raise ValueError("模拟模式不连接手机，请使用正式版。")
+        if self.rig.views:
+            raise ValueError("请先关闭预览，再更改手机来源。")
+        phones = self.rig.phones
+        if op == "phone-scan":
+            try:
+                found = discover_phones()
+            except OSError as exc:
+                raise ValueError("搜索失败，请确认网络或手动填写手机 IP。") from exc
+            for phone in found:
+                if phone.id not in phones and len(phones) < 32:
+                    phones[phone.id] = phone.restore(self.phone_settings.get(phone.id))
+            self.notice = f"本次发现 {len(found)} 台 rng-lens 手机"
+        elif op == "phone-add":
+            phone = Phone.at(message.get("ip"))
+            if phone.id not in phones and len(phones) >= 32:
+                raise ValueError("请先移除不用的手机地址。")
+            phones.setdefault(phone.id, phone.restore(self.phone_settings.get(phone.id)))
+            self.notice = ""
+        else:
+            key = message.get("id")
+            if not isinstance(key, str) or key not in phones:
+                raise ValueError("请先添加或选择手机。")
+            if op == "phone-inspect":
+                try:
+                    phones[key] = inspect_phone(phones[key])
+                except OSError as exc:
+                    raise ValueError(
+                        "手机连接失败，请检查同一 Wi-Fi、IP 和手机端 rng-lens。"
+                    ) from exc
+            elif op == "phone-remove":
+                del phones[key]
+                self.phone_settings.pop(key, None)
+            else:
+                phone = phones[key].configured(
+                    message.get("codec"), message.get("rotation"), message.get("lens")
+                )
+                phones[key] = phone
+                self.phone_settings[key] = {
+                    "codec": phone.codec,
+                    "rotation": phone.rotation,
+                    "lens": phone.lens,
+                }
+            self.notice = ""
+            if op in ("phone-config", "phone-remove"):
+                try:
+                    tmp = self.phone_file.with_suffix(".pending")
+                    tmp.write_text(json.dumps(self.phone_settings), encoding="utf-8")
+                    tmp.replace(self.phone_file)
+                except OSError:
+                    self.notice = "无法保存手机设置，本次会话仍可使用。"
+        self.devices = [d for d in self.devices if not isinstance(d, Phone)] + list(phones.values())
+
     def action(self, message):
         with self.lock:
             op = message.get("op")
@@ -298,6 +365,8 @@ class Station:
                 raise ValueError("录制中，已锁定机位和设置")
             if op == "theme":
                 self._theme(message.get("value"))
+            elif op in ("phone-scan", "phone-add", "phone-remove", "phone-inspect", "phone-config"):
+                self._phone(op, message)
             elif op == "rescan":
                 if self.rig.views:
                     raise ValueError("请先关闭预览再扫描设备")

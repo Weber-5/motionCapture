@@ -7,6 +7,7 @@ An operator checks four images and control values, starts and stops a take, and 
 - `preview-group` uses four virtual devices, checks 960 × 540 previews and per-device control readback.
 - `start-stop` writes four independent full-resolution MJPEG videos and timing files.
 - Stage 02 also feeds synthetic EV-style YUY2 frames through the phone adapter. Check row padding, color order, preview, duplicate frames and recovery, mixed MJPEG/YUY2 calibration, timestamps and LED alignment. The source modes remain distinct in the manifest. Physical Wi-Fi timing requires a separate field test.
+- **Wi-Fi phones.** Stage 02 and full regression exercise the existing 参数 dialog with four independent local TCP peers. Discovery and addresses are substituted only within the test. Check manual IP entry, same-model disambiguation, lock readback, mixed H.264/HEVC streams, recovery, and the four screenshots in `wifi/`. The test suite checks decoded ChArUco geometry, LED timing, source PTS, mixed USB/phone operation and incomplete recordings. These checks do not contact a physical phone.
 - `bad-take` covers an invalid format, a time reversal, short or mismatched files and repeated destinations.
 - `field-take` reads an existing real take without opening a camera or copying the participant video.
 

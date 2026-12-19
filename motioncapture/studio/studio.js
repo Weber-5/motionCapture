@@ -47,7 +47,7 @@ function showNotice() {
     state?.failure ||
     state?.notice ||
     (still.length
-      ? still.join("、") + " 画面未更新。请检查视频源，使用 EV 时确认手机已连接并在镜头前挥手。"
+      ? still.join("、") + " 画面未更新。请检查手机连接并在镜头前挥手确认。"
       : "");
   $("notice").textContent = notice;
   $("notice").hidden = !notice;
@@ -56,6 +56,7 @@ function fail(exc) {
   error = exc instanceof TypeError ? "无法连接本机应用，请检查服务是否正在运行。" : exc.message;
   showNotice();
   if ($("controls").open) $("readback").textContent = error;
+  if ($("controls").open && !$("phone-panel").hidden) $("phone-message").textContent = error;
   if ($("timing").open) $("edit-error").textContent = error;
 }
 let queue = Promise.resolve();
@@ -224,13 +225,15 @@ async function preview(tile) {
 function updateTile(tile, view) {
   const ok = view?.live;
   tile.el.classList.toggle("live", !!ok);
-  tile.adjust.disabled = !ok || !!state.job;
+  tile.adjust.disabled = !!state.job || (!view && (state.simulated || Object.keys(state.views).length > 0));
   tile.fps.textContent = ok
     ? view.unchanged
       ? "画面未更新"
       : "采集 " + view.fps.toFixed(1) + " · 预览 " + (tile.rate || "—") + " fps"
     : view?.error
-      ? "已中断"
+      ? view.retries
+        ? "重连中"
+        : "已中断"
       : view
         ? "连接中"
         : "未连接";
@@ -247,6 +250,8 @@ function fillInventory(inventory) {
   const hash = JSON.stringify(inventory);
   if (hash === inventoryKey) return;
   inventoryKey = hash;
+  // Adding another phone must not erase any unsaved slot choices.
+  const draft = new Map(slots.map((slot) => [slot, $("port-" + slot)?.value]));
   $("ports").replaceChildren();
   for (const item of inventory.slots) {
     const label = make("label", item.label);
@@ -254,9 +259,14 @@ function fillInventory(inventory) {
     input.id = "port-" + item.slot;
     input.setAttribute("aria-label", item.label + " 设备");
     input.add(new Option("未选择", ""));
-    for (const d of inventory.devices) input.add(new Option(d.name + " · " + d.id.slice(-6), d.id));
+    for (const d of inventory.devices) input.add(new Option(sourceName(d), d.id));
     if (item.id && !item.online) input.add(new Option("已断开 · " + item.id.slice(-6), item.id));
-    input.value = item.id || "";
+    const wanted = draft.get(item.slot);
+    input.value =
+      state.views[item.slot]?.id ||
+      (wanted !== undefined && (!wanted || inventory.devices.some((d) => d.id === wanted))
+        ? wanted
+        : item.id || "");
     input.onchange = () => select(item.slot);
     label.append(input);
     $("ports").append(label);
@@ -273,9 +283,9 @@ function showSelected() {
   const view = state.views[selected];
   $("selected-label").textContent = cameras.get(selected).label + (view ? "　" + view.name : "");
   $("selected-mode").textContent = view
-    ? modeLabel(view.mode) + (view.mode?.format === "YUY2" ? " · 转存 MJPEG" : "")
+    ? modeLabel(view.mode) + (view.phone || view.mode?.format === "YUY2" ? " · 转存 MJPEG" : "")
     : "连接后可核对实际模式与参数";
-  $("camera-settings").disabled = !view?.live || !!state.job;
+  $("camera-settings").disabled = cameras.get(selected).adjust.disabled;
   showQuality();
 }
 $("rescan").onclick = () => act("rescan");
@@ -295,6 +305,7 @@ $("connect").onclick = () => {
 
 function openControls() {
   controlKey = "";
+  initSourcePanel();
   $("controls").showModal();
   showControls();
 }
@@ -303,11 +314,16 @@ $("refresh").onclick = () => act("control", { slot: selected, key: "refresh" });
 function showControls() {
   if (!$("controls").open) return;
   const view = state.views[selected];
+  $("control-title").textContent = cameras.get(selected).label + " · 摄像头设置";
+  if (!$("phone-panel").hidden) {
+    if (view) renderPhone(view);
+    return;
+  }
+  if (!view) return;
   const locked = !view?.live || !!state.recording || view.pending;
   const key = JSON.stringify([selected, view?.controls, locked, view?.warning, error]);
   if (controlKey === key) return;
   controlKey = key;
-  $("control-title").textContent = cameras.get(selected).label + " · 摄像头设置";
   $("control-state").textContent = !view?.live
     ? "未连接，请先检查设备。"
     : state.recording
@@ -608,21 +624,30 @@ function render(info) {
   const bound = Object.keys(views).length > 0;
   $("connected").textContent = live.length + "/4 已连接";
   $("connected").classList.toggle("live", live.length === 4);
-  $("device-info").textContent =
-    "实际识别　" +
-    ([...new Set(inventory.devices.map((d) => d.name))].join("、") || "未发现设备，请检查 USB 和相机权限") +
-    "　·　计划 " +
-    inventory.planned_model;
+  const phoneCount = inventory.devices.filter((d) => d.phone).length;
+  $("device-info").textContent = phoneCount
+    ? "可选来源　Wi-Fi 手机 " +
+      phoneCount +
+      " 台　·　本地设备 " +
+      (inventory.devices.length - phoneCount) +
+      " 台"
+    : "实际识别　" +
+      ([...new Set(inventory.devices.map((d) => d.name))].join("、") ||
+        "未发现本地设备，可从机位参数添加手机") +
+      "　·　计划 " +
+      inventory.planned_model;
   $("step-connect").classList.toggle("done", info.ready);
   $("connect").textContent = bound ? "关闭预览" : "连接预览";
   $("connect").disabled = !!info.recording || !!info.job;
   $("rescan").hidden = bound;
   $("rescan").disabled = !!info.job;
   $("pair-help").textContent = bound
-    ? Object.values(views).some((v) => v.mode?.format === "YUY2")
+    ? Object.values(views).some((v) => v.phone || v.mode?.format === "YUY2")
       ? "请遮挡各镜头核对机位。手机应固定横屏、关闭镜像和美颜，换手机或切换镜头后请重新标定。"
       : "依次遮挡 01 至 04，确认端口与画面一致。"
-    : "按短编号选择设备。使用手机时，先在 EV 中连接电脑，再为对应机位选择 EV Camera Pro。";
+    : info.simulated
+      ? "选择不同的模拟设备后连接预览。"
+      : "选择本地设备，或点击对应画面的“参数”添加 Wi-Fi 手机。";
   for (const [name, tile] of cameras) {
     $("port-" + name).disabled = bound;
     updateTile(tile, views[name]);

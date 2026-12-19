@@ -89,7 +89,7 @@ class _Writer:
         folder.mkdir()
         self.name = folder.name
         self.rate = Fraction(*mode["rate"])
-        self.check_repeats = mode["format"] == "YUY2"
+        self.check_repeats = mode["format"] == "YUY2" or mode.get("source") == "rng-lens"
         self.previous = None
         self.last_change_ns = 0
         self.repeated = self.longest_repeat_ns = 0
@@ -260,7 +260,7 @@ class Clip:
             raise ValueError("Bind four distinct video devices to cam01 through cam04")
         modes = dict.fromkeys(NAMES, STANDARD_MODE) if modes is None else modes
         if not _valid_modes(modes) or type(simulated) is not bool:
-            raise ValueError("Expected four measured MJPEG/YUY2 1920x1080 modes at 30 fps")
+            raise ValueError("Expected four supported 1920x1080 modes at 30 fps")
         self.root, self.stage = Path(root), stage
         self.info = {
             "schema": 2,
@@ -281,6 +281,15 @@ class Clip:
             "host_clock": "QPC arrival",
         }
         self.error = None
+        if any(m.get("source") == "rng-lens" for m in modes.values()):
+            self.info["source_clock"] = "per camera"
+            self.info["source_clocks"] = {
+                name: "rng-lens MediaCodec PTS (us to ns)"
+                if m.get("source") == "rng-lens"
+                else "Media Foundation sample time"
+                for name, m in modes.items()
+            }
+            self.info["host_clock"] = "QPC arrival before conversion"
         self.queue = Queue(maxsize=128)
         self.worker = None
 

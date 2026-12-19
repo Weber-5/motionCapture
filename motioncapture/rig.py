@@ -11,6 +11,7 @@ import numpy as np
 from .devices import VIRTUAL, LiveCamera, discover, resolve, supported
 from .layout import NAMES, SIZE
 from .recording import Clip, storage
+from .rng_lens import Phone, PhoneCamera
 from .sync import led_signal
 
 START_TIMEOUT = 12
@@ -23,6 +24,9 @@ class _View:
         self.source = source
         self.jpeg = None
         self.last_change = None
+        self.wifi = isinstance(device, Phone)
+        self.retries = 0
+        self.profile = None
         self.times = deque(maxlen=60)
         self.sizes = deque(maxlen=60)
         self.error = ""
@@ -62,7 +66,7 @@ class _View:
         # connection screen. Keep preview open so the phone can reconnect.
         unchanged = bool(
             self.jpeg
-            and self.source.mode["format"] == "YUY2"
+            and (self.wifi or self.source.mode["format"] == "YUY2")
             and (self.last_change is None or time.monotonic() - self.last_change > FRAME_TIMEOUT)
         )
         return {
@@ -71,6 +75,8 @@ class _View:
             "fps": round(1e9 * (len(self.times) - 1) / dt, 2) if dt > 0 else 0,
             "mode": self.source.mode,
             "native": self.source.native.copy(),
+            "phone": self.source.telemetry.copy() if self.wifi else None,
+            "retries": self.retries,
             "controls": deepcopy(self.source.controls),
             "warning": self.warning or self.source.warning,
             "pending": bool(self.pending),
@@ -87,6 +93,7 @@ class Rig:
         self.simulate = simulate
         self.lock = threading.RLock()
         self.views = {}
+        self.phones = {}
         self.clip = None
         self.closing = threading.Event()
         self.monitor = None
@@ -95,12 +102,20 @@ class Rig:
         self.dark = []
 
     def enumerate(self):
-        return VIRTUAL if self.simulate else discover()
+        if self.simulate:
+            return VIRTUAL
+        return [*discover(), *self.phones.values()]
 
     def connect(self, mapping):
         if self.views or self.closing.is_set():
             raise ValueError("Close existing preview first")
-        devices = resolve(mapping, self.enumerate())
+        if not isinstance(mapping, dict) or not mapping:
+            raise ValueError("请先选择摄像来源")
+        # A phone-only setup also works without the Windows UVC worker.
+        only_wifi = not self.simulate and all(
+            isinstance(key, str) and key in self.phones for key in mapping.values()
+        )
+        devices = resolve(mapping, list(self.phones.values()) if only_wifi else self.enumerate())
         factory = LiveCamera
         if self.simulate:
             from .simulation import SimulatedCamera
@@ -110,7 +125,8 @@ class Rig:
             with self.lock:
                 self.failure = ""
                 for name, device in devices.items():
-                    view = _View(device, factory(device))
+                    source = PhoneCamera(device) if isinstance(device, Phone) else factory(device)
+                    view = _View(device, source)
                     self.views[name] = view
                     view.worker = threading.Thread(
                         target=self._pump, args=(name, view), daemon=True
@@ -131,6 +147,9 @@ class Rig:
                         self._fail("writer", self.clip.error)
                         return
                     for name, view in self.views.items():
+                        if view.wifi and not self.clip:
+                            # The socket reader enforces its own deadlines and retries in preview.
+                            continue
                         if view.timed_out(time.monotonic()):
                             self._fail(name, RuntimeError("相机超时，请检查 USB 或手机视频连接。"))
                             return
@@ -158,21 +177,51 @@ class Rig:
     def _pump(self, name, view):
         try:
             while not self.closing.is_set():
-                stamp, arrival, jpeg = view.source.read()
+                try:
+                    stamp, arrival, jpeg = view.source.read()
+                except OSError as exc:
+                    if not view.wifi:
+                        raise
+                    with self.lock:
+                        if self.closing.is_set() or self.views.get(name) is not view:
+                            return
+                        if self.clip:
+                            raise RuntimeError("手机连接中断，本次录制不完整，请重新录制") from exc
+                        view.jpeg = view.pending = view.last_change = None
+                        view.times.clear()
+                        view.sizes.clear()
+                        view.retries += 1
+                        view.error = (
+                            f"正在重连手机（{view.retries}），请检查 Wi-Fi、IP 和 rng-lens。"
+                        )
+                        view.source.close()
+                    if self.closing.wait(min(view.retries, 5)):
+                        return
+                    with self.lock:
+                        if self.closing.is_set() or self.views.get(name) is not view:
+                            return
+                        view.source = PhoneCamera(view.device, view.source.requested)
+                    continue
                 if not view.times:
                     if not view.source.mode or not supported(view.source.mode):
-                        raise ValueError("Expected native MJPEG/YUY2 1920x1080 at 30 fps")
+                        raise ValueError("需要兼容的 1920 × 1080、30 fps 视频源")
+                    if view.wifi and view.profile and view.source.mode != view.profile:
+                        raise ValueError("重连后手机或镜头发生变化，请重新连接和标定")
                     frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
                     if frame is None or frame.shape[::-1] != SIZE:
                         raise ValueError("Expected a decodable 1920x1080 MJPEG frame")
                 with self.lock:
-                    if self.closing.is_set():
+                    if self.closing.is_set() or self.views.get(name) is not view:
                         return
                     if view.times and stamp <= view.times[-1]:
                         raise ValueError("Camera clock did not increase")
+                    if view.wifi:
+                        view.profile = view.source.mode
+                        view.retries = 0
+                        view.error = ""
                     view.last = time.monotonic()
                     if (
-                        view.source.mode["format"] == "YUY2"
+                        (view.wifi or view.source.mode["format"] == "YUY2")
                         and view.jpeg is not None
                         and jpeg != view.jpeg
                     ):
@@ -203,7 +252,7 @@ class Rig:
                                 self.guide_start = arrival
         except Exception as exc:  # noqa: BLE001 - any worker failure must abort the whole take
             with self.lock:
-                if not self.closing.is_set():
+                if not self.closing.is_set() and self.views.get(name) is view:
                     if self.clip and self.clip.error:
                         self._fail("writer", self.clip.error)
                     else:

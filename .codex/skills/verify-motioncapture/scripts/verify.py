@@ -28,7 +28,7 @@ from harness import (
 
 TESTS = {
     "01": ["test_layout.py", "test_devices.py"],
-    "02": ["test_rig.py", "test_devices.py", "test_studio.py", "test_phone.py"],
+    "02": ["test_rig.py", "test_devices.py", "test_studio.py", "test_phone.py", "test_rng_lens.py"],
     "03": ["test_recording.py", "test_rig.py"],
     "04": [
         "test_usb_calibration.py",
@@ -265,6 +265,10 @@ def drive(run, args):
         run.check("native-build-list", lambda: native(run))
     if complete or stage in ("02", "03"):
         run.check("preview-and-record", lambda: simulated(run))
+    if complete or stage == "02":
+        from wifi_checks import wifi_sources
+
+        run.check("wifi-sources", lambda: wifi_sources(run))
     if complete or stage == "04":
         run.check("cli-boards", lambda: boards(run))
         run.check("cli-calibration", lambda: calibration(run))

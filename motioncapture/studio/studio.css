@@ -558,6 +558,76 @@ dialog::backdrop {
   padding: 0.16em 0.38em;
   border-radius: 50%;
 }
+#source-tabs,
+.phone-switch {
+  display: flex;
+  gap: 0.25em;
+  padding: 0.24em;
+  border-radius: 0.8em;
+  background: var(--track);
+}
+#source-tabs {
+  margin-bottom: 1.1rem;
+}
+#source-tabs button,
+.phone-switch button {
+  flex: 1;
+  border-color: transparent;
+  background: transparent;
+  padding-inline: 1.1em;
+}
+#source-tabs button[aria-pressed="true"],
+.phone-switch button[aria-pressed="true"] {
+  color: var(--accent);
+  font-weight: 600;
+  background: var(--button);
+  box-shadow: 0 1px 3px #0001;
+}
+#local-choice label,
+.phone-options-grid label {
+  display: grid;
+  gap: 0.4em;
+}
+#phone-panel .row > :is(select, input) {
+  flex: 1;
+  text-overflow: ellipsis;
+}
+#phone-panel button {
+  white-space: nowrap;
+}
+#phone-options {
+  border-top: 1px solid var(--line);
+  margin-top: 1rem;
+  padding-top: 0.4rem;
+}
+.phone-options-grid,
+#phone-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.8rem;
+  margin-block: 1rem;
+}
+#phone-stats {
+  grid-template-columns: repeat(3, 1fr);
+  background: var(--field);
+  color: var(--muted);
+  font-size: 0.9rem;
+  border-radius: 0.8rem;
+  padding: 0.85rem;
+}
+#phone-stats strong {
+  display: block;
+  margin-top: 0.3rem;
+  color: var(--fg);
+  font-size: 1rem;
+}
+#phone-message {
+  color: var(--warn);
+  margin-bottom: 0;
+}
+#phone-message:empty {
+  display: none;
+}
 #control-fields section {
   padding-block: 0.85em;
   border-bottom: 1px solid var(--line);

@@ -25,15 +25,34 @@ class Device:
         # Do not export a Windows device path or hardware serial into a recording.
         return sha256(self.link.encode("utf-8")).hexdigest()[:16]
 
+    def public(self):
+        return {"id": self.id, "name": self.name}
+
 
 VIRTUAL = [Device("Virtual OV2720", f"simulation:{i}") for i in range(4)]
 
 
 def supported(mode):
     rate = mode.get("rate")
+    fmt = mode.get("format")
+    if fmt in ("H264", "HEVC"):
+        # A phone source is identified by the lens and fixed orientation as
+        # well as the endpoint. A native H264 webcam is a different protocol.
+        profile = mode.get("profile")
+        if not (
+            mode.get("source") == "rng-lens"
+            and isinstance(profile, str)
+            and len(profile) == 16
+            and all(c in "0123456789abcdef" for c in profile)
+            and type(mode.get("rotation")) is int
+            and mode.get("rotation") in (0, 180)
+            and rate == [30, 1]
+        ):
+            return False
+    elif fmt not in ("MJPEG", "YUY2") or "source" in mode:
+        return False
     return (
-        mode.get("format") in ("MJPEG", "YUY2")
-        and mode.get("size") == list(SIZE)
+        mode.get("size") == list(SIZE)
         and isinstance(rate, (list, tuple))
         and len(rate) == 2
         and all(type(v) is int and v > 0 for v in rate)
@@ -50,6 +69,7 @@ def mode_label(mode):
 def _native_match(actual, native):
     return (
         actual is not None
+        and actual.get("format") in ("MJPEG", "YUY2")
         and supported(actual)
         and any(
             supported(m)
@@ -80,9 +100,7 @@ def resolve(mapping, devices, *, complete=False):
     for name in NAMES:
         if name in mapping:
             if mapping[name] not in available:
-                raise ValueError(
-                    f"{name}: disconnected. Check USB port and confirm by covering the lens."
-                )
+                raise ValueError(f"{name}: disconnected. 请检查 USB 端口或重新搜索 Wi-Fi 手机。")
             selected[name] = available[mapping[name]]
     return selected
 
@@ -139,7 +157,7 @@ def inventory(devices, mapping, simulate=False):
         "simulated": simulate,
         "slots": slots,
         "online": sum(s["online"] for s in slots),
-        "devices": [{"id": d.id, "name": d.name} for d in devices],
+        "devices": [d.public() for d in devices],
     }
 
 

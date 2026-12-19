@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="/studio.css" />
     <link rel="icon" href="data:," />
     <script defer src="/studio.js"></script>
+    <script defer src="/phones.js"></script>
     <script defer src="/timing.js"></script>
     <script defer src="/analysis.js"></script>
     <script defer src="/player.js"></script>
@@ -174,8 +175,7 @@
         <button aria-label="关闭设置">×</button>
       </form>
       <p id="planned"></p>
-      <p>1920 × 1080，30 或 29.97 fps，纯视频。优先使用 MJPEG，YUY2 输入将转为 MJPEG。</p>
-      <p>安卓手机与电脑在同一 Wi-Fi 下打开 EV 虚拟摄像头。连接后横屏固定后置主摄，在设备连接页重新扫描，选择 EV Camera Pro。更换手机、镜头或裁切方式后请重新标定。</p>
+      <p>1920 × 1080，30 或 29.97 fps，纯视频。各机位的“参数”可选择本地设备或直连 Wi-Fi 手机。</p>
       <label class="row"
         >离线推理后端<select id="provider">
           <option value="cuda">CUDA · 优先</option>
@@ -219,13 +219,79 @@
         <h2 id="control-title">摄像头设置</h2>
         <button aria-label="关闭摄像头设置">×</button>
       </form>
-      <p id="control-state"></p>
-      <div id="control-fields"></div>
-      <div class="row"><button id="refresh">重新读取</button><span id="readback" role="status"></span></div>
-      <details>
-        <summary>驱动报告的模式</summary>
-        <div id="native-modes"></div>
-      </details>
+      <div id="source-tabs" role="group" aria-label="摄像来源">
+        <button id="source-usb" aria-pressed="true">本地设备</button>
+        <button id="source-phone" aria-pressed="false">Wi-Fi 手机</button>
+      </div>
+      <section id="local-panel">
+        <div id="local-choice" hidden>
+          <label>本地摄像头<select id="local-source"></select></label>
+          <p>选择 USB 相机或 EV Camera Pro 等虚拟摄像头。连接预览后可调整设备参数。</p>
+          <button id="local-apply" class="wide primary">用于当前机位</button>
+        </div>
+        <div id="local-controls">
+          <p id="control-state"></p>
+          <div id="control-fields"></div>
+          <div class="row">
+            <button id="refresh">重新读取</button><span id="readback" role="status"></span>
+          </div>
+          <details>
+            <summary>驱动报告的模式</summary>
+            <div id="native-modes"></div>
+          </details>
+        </div>
+      </section>
+      <section id="phone-panel" hidden>
+        <div id="phone-choice">
+          <div class="row"><strong>rng-lens · 安卓</strong><button id="phone-scan">搜索手机</button></div>
+          <p>在同一可信 Wi-Fi 下打开手机端 rng-lens，保持等待连接。请关闭其他占用这部手机的客户端。</p>
+          <form id="phone-add" class="row">
+            <input
+              id="phone-ip"
+              aria-label="手机 IPv4 地址"
+              placeholder="手动输入 IP，如 192.168.1.25"
+              maxlength="15"
+              required
+              autocomplete="off"
+            />
+            <button>添加 IP</button>
+          </form>
+          <div class="row">
+            <select id="phone-device" aria-label="Wi-Fi 手机列表"></select>
+            <button id="phone-remove">移除</button>
+          </div>
+          <div id="phone-options" hidden>
+            <div class="row">
+              <select id="phone-lens" aria-label="手机镜头"></select
+              ><button id="phone-inspect">读取镜头</button>
+            </div>
+            <div class="phone-options-grid">
+              <label
+                >传输编码<select id="phone-codec">
+                  <option value="H264">H.264</option>
+                  <option value="HEVC">HEVC</option>
+                </select></label
+              >
+              <label
+                >横屏方向<select id="phone-rotation">
+                  <option value="0">原始方向</option>
+                  <option value="180">旋转 180°</option>
+                </select></label
+              >
+            </div>
+            <p>固定 1080p · 30 fps。读取镜头会短暂连接手机。更换镜头或方向后请重新标定。</p>
+            <button id="phone-apply" class="wide primary">用于当前机位</button>
+          </div>
+        </div>
+        <div id="phone-live" hidden>
+          <strong id="phone-name"></strong>
+          <p id="phone-stream"></p>
+          <div id="phone-stats"></div>
+          <div id="phone-locks"></div>
+          <p>锁定状态由手机应用回报，实际效果取决于硬件。若需更换来源、镜头或方向，请先关闭预览。</p>
+        </div>
+        <p id="phone-message" role="status"></p>
+      </section>
     </dialog>
     <template id="tile-template">
       <div class="tile">
