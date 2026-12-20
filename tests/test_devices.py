@@ -131,3 +131,48 @@ def test_devices_cli_does_not_probe_without_consent(scratch, monkeypatch, capsys
     assert report["online"] == 1 and report["simulated"] is True
     assert report["modes"]["cam02"]["actual"]["format"] == "MJPEG"
     assert devices.read_bindings(True) == {"cam02": VIRTUAL[1].id}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Access denied. Check Windows camera privacy.",
+        "Device busy. Close other camera applications.",
+        "Disconnected. Check the USB port.",
+    ],
+)
+def test_native_failure_identifies_endpoint_and_releases_entire_preview(monkeypatch, message):
+    """Replay native worker diagnostics, without opening a physical camera."""
+    import time
+
+    from motioncapture.rig import Rig
+    from motioncapture.simulation import SimulatedCamera
+
+    original = SimulatedCamera.read
+    broken = False
+
+    def read(self):
+        if broken and self.index == 2:
+            pipe = devices.CameraPipe(io.BytesIO(f"E {message}\n".encode()), None)
+            return pipe.read()
+        return original(self)
+
+    monkeypatch.setattr(SimulatedCamera, "read", read)
+    rig = Rig(simulate=True)
+    mapping = dict(zip(NAMES, (d.id for d in VIRTUAL)))
+    try:
+        rig.connect(mapping)
+        end = time.monotonic() + 8
+        while not rig.status()["ready"] and time.monotonic() < end:
+            time.sleep(0.02)
+        assert rig.status()["ready"]
+        workers = [v.worker for v in rig.views.values()]
+        broken = True
+        assert rig.closing.wait(5)
+        rig.monitor.join(5)
+        result = rig.status()
+        assert result["failure"] == "cam03: " + message and not result["ready"]
+        assert not any(w.is_alive() for w in workers)
+        assert not any(v["live"] for v in result["views"].values())
+    finally:
+        rig.close()
