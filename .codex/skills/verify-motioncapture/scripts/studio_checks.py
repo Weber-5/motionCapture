@@ -156,6 +156,19 @@ def studio(run):
                 shot("equipment-dark")
                 click("浅色")
                 shot("equipment-light")
+                click("开始拍摄")
+                expect(page.locator(".sweep:visible")).to_have_count(4)
+                expect(page.locator("#instruction")).to_contain_text("实时估计")
+                expect(page.locator(".sweep.enough:visible")).to_have_count(4, timeout=25000)
+                shot("sweep-live")
+                click("停止拍摄")
+                expect(page.locator("#calibration-progress")).to_contain_text(
+                    "镜头标定通过", timeout=45000
+                )
+                for report in station.calibration.status()["reports"].values():
+                    require(report["cached_samples"] > 0, "Live samples were not reused")
+                    require(report["views"] >= 12 and report["tilt_span_deg"] >= 15, "Bad fit")
+                shot("sweep-final")
                 click("录制与解析")
                 mode = page.get_by_role("combobox", name="录制对时方式")
                 expect(mode).to_have_value("host")

@@ -443,6 +443,42 @@ aside section {
   padding: 0.35rem 0.65rem;
   pointer-events: none;
 }
+.sweep {
+  position: absolute;
+  left: 0.65rem;
+  bottom: 0.65rem;
+  max-width: calc(100% - 6.2rem);
+  padding: 0.38rem 0.65rem;
+  display: flex;
+  gap: 0.65em;
+  align-items: center;
+  border-radius: 0.52em;
+  background: #091526e8;
+  color: #fff;
+  font-size: clamp(12px, 0.86vw, 16px);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.sweep span {
+  display: block;
+  color: #ffda8e;
+}
+.sweep.enough span {
+  color: #adf0d3;
+}
+.coverage {
+  display: grid;
+  grid-template-columns: repeat(3, 0.76em);
+  gap: 2px;
+}
+.coverage i {
+  height: 0.68em;
+  border-radius: 1px;
+  background: #586678;
+}
+.coverage i.seen {
+  background: #5defba;
+}
 #paper,
 #square {
   width: 47%;

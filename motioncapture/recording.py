@@ -253,6 +253,7 @@ class Clip:
         modes=None,
         trial=None,
         rig_sha256=None,
+        lens_square_mm=None,
     ):
         if stage not in STAGES:
             raise ValueError("Unknown recording stage")
@@ -281,6 +282,8 @@ class Clip:
             "host_clock": "QPC arrival",
         }
         self.error = None
+        self.lens_square_mm = lens_square_mm
+        self.sweep = None
         if any(m.get("source") == "rng-lens" for m in modes.values()):
             self.info["source_clock"] = "per camera"
             self.info["source_clocks"] = {
@@ -310,6 +313,11 @@ class Clip:
                     n: _Writer(self.root / n, self.stage, stack, self.info["modes"][n])
                     for n in NAMES
                 }
+                if self.stage == "intrinsics" and self.lens_square_mm is not None:
+                    from .sweep import LiveSweep
+
+                    with suppress(RuntimeError):
+                        self.sweep = LiveSweep(self.lens_square_mm)
                 self.stack = stack.pop_all()
             return self
         except Exception as exc:
@@ -317,7 +325,12 @@ class Clip:
             raise
 
     def push(self, name, source_ns, host_ns, jpeg):
-        self.writers[name].push(source_ns, host_ns, jpeg)
+        writer = self.writers[name]
+        writer.push(source_ns, host_ns, jpeg)
+        if self.sweep:
+            self.sweep.lanes[name].submit(
+                writer.count - 1, source_ns, host_ns, jpeg, self.queue.qsize() > 32
+            )
 
     def _consume(self):
         while (record := self.queue.get()) is not None:
@@ -345,7 +358,11 @@ class Clip:
             if self.worker is not None:
                 self.queue.put(None)
                 self.worker.join()
-            self.stack.close()
+            try:
+                self.stack.close()
+            finally:
+                if self.sweep:
+                    self.sweep.close()
             if exc is not None:
                 self._incomplete(exc)
                 return
@@ -353,6 +370,10 @@ class Clip:
                 raise self.error
             self.info["streams"] = {n: w.report() for n, w in self.writers.items()}
             _verify(self.root, self.info, decode=True)
+            if self.sweep:
+                # Derived observations are disposable. Their loss cannot invalidate a take.
+                with suppress(OSError, ValueError, TypeError):
+                    self.sweep.save(self.root, self.info)
             pending = self.root / (MANIFEST + ".part")
             with pending.open("x", encoding="utf-8") as f:
                 json.dump(self.info, f, ensure_ascii=False, indent=2, allow_nan=False)

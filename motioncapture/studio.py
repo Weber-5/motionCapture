@@ -152,6 +152,7 @@ class Station:
             trial=trial,
             rois=self.rois.copy() if stage == "motion" and use_led else None,
             rig_sha256=fingerprint(profile) if profile else None,
+            lens_square_mm=square_mm,
         )
         if stage == "motion":
             self.motion = self.review = None
@@ -605,11 +606,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.startswith("/api/preview/") and (name := path[13:]) in NAMES:
                 try:
-                    raw, _ = station.rig.latest(name)
+                    raw, stamp = station.rig.latest(name)
                     image = station.rig.preview_image(name, raw)
                     meta = {}
                     if urlsplit(self.path).query == "board":
-                        overlay = board_outline(raw, station.calibration.parameters(name))
+                        clip = station.rig.clip
+                        if clip and clip.sweep:
+                            hint = clip.sweep.lanes[name].status
+                            lag = stamp - hint.get("source_ns", 0)
+                            overlay = hint["outline"] if 0 <= lag < 250_000_000 else None
+                        else:
+                            overlay = board_outline(raw, station.calibration.parameters(name))
                         meta["X-Board"] = json.dumps(overlay)
                 except ValueError:
                     # A request can be in flight when the operator closes all previews.

@@ -55,6 +55,7 @@ def parser():
     usb.add_argument("--rig", type=Path, required=True, help="new calibration file")
     usb.add_argument("--floor-square-mm", type=float, required=True)
     usb.add_argument("--lens-square-mm", type=float, default=45)
+    usb.add_argument("--legacy-scan", action="store_true", help="compare original serial scan")
     demo = commands.add_parser(
         "demo", help="run the verified 4-view Pose2Sim demo, fetch if missing"
     )
@@ -198,6 +199,11 @@ def solve(args):
 def main():
     p = parser()
     args = p.parse_args()
+    if args.command in ("studio", "calibrate-usb"):
+        import cv2
+
+        # Each camera already owns a lane. Avoid a second CPU pool per detection.
+        cv2.setNumThreads(1)
     try:
         match args.command:
             case "plan":
@@ -226,6 +232,7 @@ def main():
                     args.rig,
                     args.floor_square_mm,
                     lens_square_mm=args.lens_square_mm,
+                    legacy=args.legacy_scan,
                 )
                 print(json.dumps(report, indent=2))
             case "calibrate":

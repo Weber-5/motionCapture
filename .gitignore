@@ -50,6 +50,7 @@ outputs/
 *.capture.json
 *.capture.json.part
 *.rig.json
+*.views.json
 *.bindings.json
 *.timestamps.csv
 *.incomplete.json

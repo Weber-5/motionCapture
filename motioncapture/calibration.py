@@ -114,6 +114,10 @@ def board_outline(jpeg, lens=None):
     if gray is None:
         return None
     detected = _detect(gray, _detectors(lens))
+    return outline(detected)
+
+
+def outline(detected):
     if detected is None:
         return None
     obj, uv = detected
@@ -218,10 +222,11 @@ def fit_lens(folder, *, usb=False, square_mm=45, progress=None):
     )
     if usb and size != SIZE:
         raise ValueError(f"{folder.name}: USB intrinsics require 1920x1080")
-    if len(views) < 12:
-        raise ValueError(
-            f"{folder.name}: 仅 {len(views)} 个有效视图，至少需要 12 个，请重拍镜头标定"
-        )
+    return fit_views(folder.name, size, views, square_mm)
+
+
+def estimate_lens(size, views, square_mm):
+    """Use the same model for provisional angles and the final, independently gated fit."""
     objects, pixels = zip(*views)
     scaled = [np.float32(item * (square_mm / (1000 * SQUARE))) for item in objects]
     rms, K, d, rotations, _ = cv2.calibrateCamera(
@@ -229,10 +234,19 @@ def fit_lens(folder, *, usb=False, square_mm=45, progress=None):
     )
     normals = np.array([cv2.Rodrigues(v)[0][:, 2] for v in rotations])
     tilt = float(np.degrees(np.arccos(np.clip(np.min(normals @ normals.T), -1, 1))))
+    return rms, K, d, tilt
+
+
+def fit_views(name, size, views, square_mm):
+    if len(views) < 12:
+        raise ValueError(
+            f"{name}: 仅 {len(views)} 个有效视图，至少需要 12 个，请移动标定板并重拍镜头标定"
+        )
+    rms, K, d, tilt = estimate_lens(size, views, square_mm)
     if not np.isfinite(tilt) or tilt < 15:
-        raise ValueError(f"{folder.name}: 标定板倾角跨度 {tilt:.1f}°，请改变倾角至少 15° 后重拍")
+        raise ValueError(f"{name}: 标定板倾角跨度 {tilt:.1f}°，请改变倾角至少 15° 后重拍")
     if not np.isfinite(rms) or not np.isfinite(K).all() or not np.isfinite(d).all():
-        raise ValueError(f"{folder.name}: 内参拟合失败，请重拍中心、四周和不同倾角")
+        raise ValueError(f"{name}: 内参拟合失败，请重拍中心、四周和不同倾角")
     return Lens(
         size,
         K,
@@ -378,21 +392,14 @@ class LensSet:
     metadata: dict
 
 
-def fit_usb_lenses(root, square_mm=45, *, progress=None):
+def fit_usb_lenses(root, square_mm=45, *, progress=None, legacy=False):
+    from .sweep import fit_sweep
+
+    if not 0 < square_mm < np.inf:
+        raise ValueError("请填入实测 A3 格长（mm）")
+    root = Path(root)
     info = load_clip(root, "intrinsics")
-    lenses = {}
-
-    def report(frame, views):
-        total = info["streams"][name]["frames"]
-        progress(f"镜头标定 · {name} · 第 {frame}/{total} 帧 · 已检出 {views} 个有效视图")
-
-    for name in NAMES:
-        try:
-            lenses[name] = fit_lens(
-                root / name, usb=True, square_mm=square_mm, progress=report if progress else None
-            )
-        except cv2.error as exc:
-            raise ValueError(f"{name}: 镜头标定未收敛，请检查清晰度和倾角并重拍") from exc
+    lenses = fit_sweep(root, info, square_mm, progress, legacy=legacy)
     metadata = {k: info[k] for k in ("devices", "modes", "fps", "simulated")}
     metadata.update(model=MODEL, lens_square_mm=square_mm)
     return LensSet(lenses, metadata)
@@ -432,11 +439,11 @@ def fit_usb_floor(lenses, floor, square_mm):
     }
 
 
-def calibrate_usb(lens, floor, path, square_mm, *, lens_square_mm=45):
+def calibrate_usb(lens, floor, path, square_mm, *, lens_square_mm=45, legacy=False):
     """Bind each measured camera to the same Windows video endpoint throughout a session."""
     if path.exists():
         raise FileExistsError(path)
-    lenses = fit_usb_lenses(lens, lens_square_mm)
+    lenses = fit_usb_lenses(lens, lens_square_mm, legacy=legacy)
     cameras, usb = fit_usb_floor(lenses, floor, square_mm)
     path.parent.mkdir(parents=True, exist_ok=True)
     save_rig(path, cameras, usb=usb)

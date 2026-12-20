@@ -154,6 +154,9 @@ function createTiles(slots) {
     tile.image = el.querySelector("img");
     tile.polygon = el.querySelector("polygon");
     tile.corners = el.querySelector(".corners");
+    tile.sweep = el.querySelector(".sweep");
+    tile.cells = Array.from({ length: 9 }, () => make("i"));
+    tile.sweep.querySelector(".coverage").append(...tile.cells);
     el.querySelector("b").textContent = label;
     tile.picture.setAttribute("aria-label", "选择 " + label);
     tile.adjust.setAttribute("aria-label", label + " 参数");
@@ -179,7 +182,7 @@ async function preview(tile) {
   if (live?.live && !document.hidden && tile.el.offsetWidth) {
     const start = performance.now();
     try {
-      const detect = page === "equipment" && step !== "connect";
+      const detect = page === "equipment" && step !== "connect" && !state.job;
       const response = await request("preview/" + name + (detect ? "?board" : ""));
       if (response.status === 204) throw Error("预览暂无新帧");
       const blob = await response.blob();
@@ -197,7 +200,7 @@ async function preview(tile) {
               ? JSON.parse(response.headers.get("X-Board") || "null")
               : null;
           tile.polygon.setAttribute("points", board ? board.outline.map((p) => p.join(",")).join(" ") : "");
-          tile.corners.hidden = !board;
+          tile.corners.hidden = !board || !tile.sweep.hidden;
           if (board) tile.corners.textContent = board.corners + " 个角点";
           tile.placeholder.hidden = true;
           image.hidden = false;
@@ -224,6 +227,17 @@ async function preview(tile) {
 }
 function updateTile(tile, view) {
   const ok = view?.live;
+  const live = state.sweep?.[tile.name];
+  tile.sweep.hidden = !(ok && live);
+  if (!tile.sweep.hidden) {
+    tile.corners.hidden = true;
+    const angle = live.tilt == null ? "待估计" : live.tilt.toFixed(1) + "°";
+    tile.cells.forEach((cell, i) => cell.classList.toggle("seen", live.covered.includes(i)));
+    tile.sweep.querySelector("strong").textContent =
+      "有效视图 " + live.views + "　覆盖 " + live.covered.length + "/9　倾角 " + angle;
+    tile.sweep.querySelector("span").textContent = live.hint;
+    tile.sweep.classList.toggle("enough", !live.attention && live.views >= 12 && live.tilt >= 15);
+  }
   tile.el.classList.toggle("live", !!ok);
   tile.adjust.disabled = !!state.job || (!view && (state.simulated || Object.keys(state.views).length > 0));
   tile.fps.textContent = ok
@@ -432,8 +446,12 @@ function showQuality() {
   };
   add("镜头 RMS", report.intrinsics_rms_px.toFixed(3) + " px");
   if (step === "intrinsics") {
-    add("有效视图", report.views);
-    add("倾角跨度", report.tilt_span_deg + "°");
+    add("最终拟合视图", report.views);
+    add("最终倾角跨度", report.tilt_span_deg + "°");
+    if (report.unique_views != null) {
+      add("去重 / 覆盖区域", report.unique_views + " 个 · " + report.covered_cells.length + "/9");
+      add("缓存 / 补算", report.cached_samples + " / " + report.computed_samples);
+    }
   } else if (report.floor_views) {
     add("地面 RMS", report.floor_rms_px.toFixed(3) + " px");
     add("水平 / 垂直视角", report.horizontal_deg + "° / " + report.vertical_deg + "°");
@@ -476,7 +494,13 @@ function calibrationPanel(info) {
   $("paper").value = floor ? "A1" : "A3";
   $("paper").disabled = $("square").disabled = busy;
   $("board-download").textContent = "下载 " + $("paper").value + " 打印图案 · 100% 原尺寸";
-  $("instruction").textContent = floor
+  const skipped = Object.values(info.sweep || {}).reduce((total, lane) => total + lane.skipped, 0);
+  $("instruction").textContent = recording === "intrinsics"
+    ? Object.keys(info.sweep || {}).length
+      ? "实时估计 · 九宫格显示角点覆盖。每路至少 12 个不同视图，倾角跨度 ≥ 15°。停止后复核最终结果。" +
+        (skipped ? " 已保留原片，停止后补算 " + skipped + " 个采样帧。" : "")
+      : "实时检测不可用，停止后将从原片计算。每路至少 12 个不同视图，倾角跨度 ≥ 15°。"
+    : floor
     ? "板上沿朝正前方，图案中心对准原点。四路同时拍摄静止地面板约 3 秒。"
     : "固定相机，移动 A3 板依次覆盖各镜头的中心和四周。每路至少 12 个视图，倾角跨度 ≥ 15°。";
   const fitted = floor ? cal.floor : cal.lens;

@@ -331,6 +331,7 @@ class Rig:
             return {
                 "views": views,
                 "recording": self.clip.stage if self.clip else None,
+                "sweep": self.clip.sweep.snapshot() if self.clip and self.clip.sweep else {},
                 "elapsed": (time.perf_counter_ns() - self.started_ns) / 1e9 if self.clip else 0,
                 "guide_s": (time.perf_counter_ns() - self.guide_start) / 1e9
                 if self.clip and self.guide_start is not None
@@ -361,7 +362,7 @@ class Rig:
             view.pending = (key, value, revision, time.monotonic())
             view.check_readback()
 
-    def start(self, path, stage, *, rois=None, trial=None, rig_sha256=None):
+    def start(self, path, stage, *, rois=None, trial=None, rig_sha256=None, lens_square_mm=45):
         with self.lock:
             state = self.status()
             for slot, view in state["views"].items():
@@ -384,6 +385,7 @@ class Rig:
                 modes=modes,
                 trial=trial,
                 rig_sha256=rig_sha256,
+                lens_square_mm=lens_square_mm if stage == "intrinsics" else None,
             )
             self.clip = clip.__enter__()
             self.started_ns = time.perf_counter_ns()
