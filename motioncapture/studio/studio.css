@@ -988,3 +988,52 @@ body.recording #elapsed::before {
     flex-wrap: wrap-reverse;
   }
 }
+
+#data-dialog {
+  width: min(94vw, 39rem);
+}
+#data-dialog section + section {
+  margin-top: 1.35rem;
+  padding-top: 1.15rem;
+  border-top: 1px solid var(--line);
+}
+#archive-take,
+.folder-input input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+#data-path {
+  color: var(--fg);
+  user-select: text;
+}
+#data-notice {
+  color: var(--accent);
+  position: sticky;
+  top: 0;
+  background: var(--soft);
+  padding: 0.65rem;
+  border-radius: 0.65rem;
+  z-index: 1;
+  line-height: 1.45;
+  max-height: 7rem;
+  overflow: auto;
+}
+#data-notice:empty {
+  display: none;
+}
+.disk-track {
+  height: 0.5rem;
+  overflow: hidden;
+  background: var(--track);
+  border-radius: 1rem;
+}
+.disk-track i {
+  height: 100%;
+  display: block;
+  background: var(--blue);
+}
+.disk-track.tight i {
+  background: var(--danger);
+}

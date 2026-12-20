@@ -98,8 +98,7 @@ class Library:
             raise ValueError("无效回放文件")
         return read_payload(path)
 
-    def archive(self, name, destination):
-        """Export only defined deliverables. A stray image or original take stays private."""
+    def deliverables(self, name):
         folder = self.output(name)
         files = [
             "angles.csv",
@@ -115,13 +114,18 @@ class Library:
             files.append("markers.csv")
         if meta["source"] != "Pose2Sim":
             files.append("timing.json")
+        for filename in files:
+            source = folder / filename
+            if not source.is_file() or source.resolve() != source:
+                raise ValueError(f"结果文件 {filename} 不可用，请重新解析。")
+            yield source
+
+    def archive(self, name, destination):
+        """Export only defined deliverables. A stray image or original take stays private."""
         with ZipFile(destination, "w", compression=ZIP_DEFLATED, compresslevel=2) as bundle:
-            for filename in files:
-                source = folder / filename
-                if not source.is_file() or source.resolve().parent != folder:
-                    raise ValueError(f"结果文件 {filename} 不可用，请重新解析。")
+            for source in self.deliverables(name):
                 bundle.write(
                     source,
-                    filename,
-                    compress_type=ZIP_STORED if filename.endswith(".npz") else ZIP_DEFLATED,
+                    source.name,
+                    compress_type=ZIP_STORED if source.suffix == ".npz" else ZIP_DEFLATED,
                 )

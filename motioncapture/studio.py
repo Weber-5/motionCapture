@@ -21,6 +21,7 @@ from .review import SKELETONS, UI, player_script
 from .rig import Rig
 from .rng_lens import Phone, discover_phones, inspect_phone
 from .setup_rig import SetupRig
+from .storage import DataRoots, archive, pick_directory
 from .sync import correct_frames, review_host, review_take, valid_pixel
 from .video import recorded_frame
 from .workflow import Cancelled, local_inputs, process, public_inputs
@@ -34,6 +35,7 @@ STATIC = {
     "/timing.js": ("timing.js", "text/javascript; charset=utf-8"),
     "/analysis.js": ("analysis.js", "text/javascript; charset=utf-8"),
     "/playback.js": ("playback.js", "text/javascript; charset=utf-8"),
+    "/storage.js": ("storage.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -41,8 +43,9 @@ class Station:
     """All changes to an operator's session pass through one serialized action handler."""
 
     def __init__(self, root, simulate=False):
-        self.root = Path(root)
-        self.root.mkdir(parents=True, exist_ok=True)
+        self.storage = DataRoots(root, simulate)
+        self.root = self.storage.default if self.storage.error else self.storage.requested
+        self.last_archive = None
         self.rig = Rig(simulate=simulate)
         self.lock = threading.RLock()
         self.devices = []
@@ -58,10 +61,10 @@ class Station:
         self.rois = {}
         self.motion = self.review = None
         self.calibration = SetupRig(self.root)
-        self.preferences = self.root / "preferences.json"
+        self.preferences = self.storage.default / "preferences.json"
         self.theme = "system"
         self.notice = ""
-        self.phone_file = self.root / "phone-settings.json"
+        self.phone_file = self.storage.default / "phone-settings.json"
         self.phone_settings = {}
         if not simulate and self.phone_file.is_file():
             try:
@@ -88,24 +91,76 @@ class Station:
         with self.lock:
             if not self.rig.clip and not self.job:
                 self.current = None
+            directory = self.storage.describe()
+            capacity = {
+                "free_bytes": 0,
+                "bytes_per_second": 0,
+                "remaining_s": None,
+                "enough": False,
+            }
+            if not directory["error"]:
+                try:
+                    capacity = self.rig.capacity(self.root)
+                except OSError:
+                    directory["error"] = "数据盘不可用，请检查连接和磁盘权限。"
+            if self.rig.clip and not capacity["enough"] and not directory["error"]:
+                self._stop()
+                self.notice = "可用空间不足，已提前停止录制。请等待文件校验。"
             return {
                 **self.rig.status(),
                 "theme": self.theme,
                 "notice": self.notice,
-                "capacity": self.rig.capacity(self.root),
+                "capacity": capacity,
+                "storage": directory,
+                "last_archive": self.last_archive,
                 "current": self.current,
                 "rois": self.rois.copy(),
                 "sync": self.review,
-                "history": self.library.recordings,
-                "exports": self.library.exports,
+                "history": {} if directory["error"] else self.library.recordings,
+                "exports": {} if directory["error"] else self.library.exports,
                 "result": self.result,
                 "motion_rig": self.motion_rig,
                 "motion_placement": self.motion.get("placement") if self.motion else None,
                 "completed": self.completed.copy(),
                 "job": self.job.copy() if self.job else None,
-                "calibration": self.calibration.status(),
+                "calibration": self.calibration.status(offline=bool(directory["error"])),
                 "inventory": inventory(self.devices, self.bindings, self.rig.simulate),
             }
+
+    def _switch_storage(self, directory):
+        if self.rig.views:
+            raise ValueError("请先关闭预览再切换数据目录")
+        root = self.storage.prepare(directory)
+        library = Library(root, self.rig.simulate)
+        calibration = SetupRig(root)
+        self.storage.select(root)
+        self.root, self.library, self.calibration = root, library, calibration
+        self.takes = library.takes
+        self.current = self.motion = self.review = self.motion_rig = self.result = None
+        self.completed.clear()
+        self.rois.clear()
+        self.notice = "已切换数据目录，原目录中的文件保持不变。"
+
+    def _archive(self, directory, selected):
+        self.cancel.clear()
+        self.last_archive = None
+
+        def progress(label):
+            if self.cancel.is_set():
+                raise Cancelled("归档已取消，原片和已有归档保持不变。")
+            with self.lock:
+                self.job["label"] = label
+
+        def done(report):
+            self.last_archive = report
+            self.notice = f"已逐文件回读校验 {report['files']} 个文件。归档位置为 {report['path']}"
+
+        self._run_job(
+            "archive",
+            "归档本地数据",
+            lambda: archive(self.library, self.calibration, directory, selected, progress),
+            done,
+        )
 
     def _run_job(self, kind, label, operation, publish):
         """Keep controls responsive while closing, checking or processing long videos."""
@@ -375,7 +430,7 @@ class Station:
     def action(self, message):
         with self.lock:
             op = message.get("op")
-            if self.job and op not in ("theme", "exit", "leave", "cancel-solve"):
+            if self.job and op not in ("theme", "exit", "leave", "cancel-solve", "cancel-archive"):
                 raise ValueError("请等待当前任务完成")
             if self.rig.clip and op not in (
                 "theme",
@@ -386,7 +441,36 @@ class Station:
                 "pulse",
             ):
                 raise ValueError("录制中，已锁定机位和设置")
-            if op == "theme":
+            if (
+                op
+                in (
+                    "start",
+                    "save-rig",
+                    "solve",
+                    "correct",
+                    "use-host-time",
+                    "archive",
+                    "use-rig",
+                    "open-take",
+                    "open-output",
+                )
+                and not self.storage.available()
+            ):
+                raise ValueError("数据盘不可用，请检查设置中的数据目录。")
+            if op == "set-storage":
+                self._switch_storage(message.get("directory", ""))
+            elif op == "archive":
+                self._archive(message.get("directory"), message.get("name"))
+            elif op == "cancel-archive":
+                if not self.job or self.job["kind"] != "archive":
+                    raise ValueError("没有正在进行的归档")
+                self.cancel.set()
+            elif op == "open-storage":
+                target = self.root if self.storage.available() else None
+                if os.name != "nt" or target is None:
+                    raise ValueError("当前数据目录不可用")
+                os.startfile(target)
+            elif op == "theme":
                 self._theme(message.get("value"))
             elif op in ("phone-scan", "phone-add", "phone-remove", "phone-inspect", "phone-config"):
                 self._phone(op, message)
@@ -642,6 +726,13 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self._send(image, "image/jpeg", **meta)
                 return
+        elif path == "/api/folder":
+            if not data or self.headers.get_content_type() != "application/json":
+                raise ValueError("Expected a directory request")
+            if station.job or station.rig.clip:
+                raise ValueError("请等待当前任务完成")
+            self._send({"directory": pick_directory()})
+            return
         elif path == "/api/action":
             if not data or self.headers.get_content_type() != "application/json":
                 raise ValueError("Expected a JSON action")

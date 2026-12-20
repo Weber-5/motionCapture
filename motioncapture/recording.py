@@ -29,12 +29,16 @@ def storage(path, bytes_per_second):
     """Reserve space for container indexes, host activity and an orderly close."""
     path = Path(path).resolve()
     while not path.exists():
+        if path.parent == path:
+            raise OSError("数据盘不可用")
         path = path.parent
-    free = shutil.disk_usage(path).free
+    usage = shutil.disk_usage(path)
+    free = usage.free
     rate = max(0, round(bytes_per_second))
     usable = max(0, free - RESERVE)
     return {
         "free_bytes": free,
+        "total_bytes": getattr(usage, "total", None),
         "bytes_per_second": rate,
         "remaining_s": usable // rate if rate else None,
         "enough": usable > max(1, rate * 5),

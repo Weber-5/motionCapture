@@ -12,6 +12,7 @@
     <script defer src="/analysis.js"></script>
     <script defer src="/player.js"></script>
     <script defer src="/playback.js"></script>
+    <script defer src="/storage.js"></script>
   </head>
   <body>
     <header class="top">
@@ -181,6 +182,7 @@
         <button aria-label="关闭设置">×</button>
       </form>
       <p id="planned"></p>
+      <button id="manage-storage" class="wide">数据目录与归档</button>
       <p>1920 × 1080，30 或 29.97 fps，纯视频。各机位的“参数”可选择本地设备或直连 Wi-Fi 手机。</p>
       <label class="row"
         >离线推理后端<select id="provider">
@@ -214,6 +216,41 @@
       </p>
       <button id="system">外观跟随系统</button>
       <button id="quit">退出并释放设备</button>
+    </dialog>
+    <dialog id="data-dialog">
+      <form method="dialog" class="dialog-title">
+        <h2>数据目录与归档</h2>
+        <button aria-label="关闭数据管理">×</button>
+      </form>
+      <p id="data-notice" role="status"></p>
+      <section>
+        <div class="row"><strong id="data-current"></strong><button id="data-open">打开目录</button></div>
+        <p id="data-path"></p>
+        <div class="disk-track" aria-hidden="true"><i></i></div>
+        <p id="data-volume"></p>
+        <label for="data-destination">新数据目录</label>
+        <div class="row folder-input">
+          <input id="data-destination" list="data-recent" placeholder="输入本机绝对路径" autocomplete="off" />
+          <datalist id="data-recent"></datalist>
+          <button id="data-choose">浏览</button>
+        </div>
+        <p id="data-tip"></p>
+        <div class="row">
+          <button id="data-reset">恢复默认目录</button>
+          <button id="data-apply" class="primary">切换目录</button>
+        </div>
+      </section>
+      <section>
+        <h2>本地归档</h2>
+        <label class="model-choice">归档范围<select id="archive-take"></select></label>
+        <div class="row folder-input">
+          <input aria-label="归档目标目录" id="archive-directory" placeholder="选择其他文件夹或备份盘" autocomplete="off" />
+          <button id="archive-choose">浏览</button>
+        </div>
+        <p>包括原片、时间戳、对应标定和可关联的结果。旧版未关联的结果请选整个目录。归档含个人实验数据，请妥善保管。</p>
+        <button id="archive-start" class="wide primary">创建并校验归档</button>
+        <button id="archive-cancel" class="wide" hidden>取消归档</button>
+      </section>
     </dialog>
     <dialog id="library">
       <form method="dialog" class="dialog-title">

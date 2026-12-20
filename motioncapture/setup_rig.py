@@ -39,7 +39,7 @@ class SetupRig:
             if p.is_file() and p.resolve().parent == self.root.resolve()
         ]
 
-    def status(self):
+    def status(self, *, offline=False):
         if self.candidate:
             reports = self.candidate[1]["reports"]
         elif self.lenses:
@@ -51,7 +51,7 @@ class SetupRig:
             "floor": self.candidate is not None,
             "reports": reports,
             "squares": self.squares.copy(),
-            "saved": self.saved,
+            "saved": [] if offline else self.saved,
             "active": self.path.name if self.path else None,
             "placement": self.placement if self.path else None,
         }

@@ -47,6 +47,7 @@ function showNotice() {
   const notice =
     error ||
     state?.failure ||
+    state?.storage?.error ||
     state?.notice ||
     (page !== "playback" && state?.ready && scene && scene.state !== "stable" ? scene.message : "") ||
     (page === "record" && recorded && recorded.state !== "stable" ? "本次录像 · " + recorded.message : "") ||
@@ -62,6 +63,7 @@ function fail(exc) {
   if ($("controls").open) $("readback").textContent = error;
   if ($("controls").open && !$("phone-panel").hidden) $("phone-message").textContent = error;
   if ($("timing").open) $("edit-error").textContent = error;
+  if ($("data-dialog").open) $("data-notice").textContent = error;
 }
 let queue = Promise.resolve();
 function act(op, data = {}) {
@@ -708,6 +710,7 @@ function render(info) {
   timingPanel(info);
   analysisPanel(info);
   playbackPanel(info);
+  storagePanel(info);
   showNotice();
 }
 document.addEventListener("DOMContentLoaded", poll);

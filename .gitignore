@@ -51,6 +51,8 @@ outputs/
 *.capture.json.part
 *.rig.json
 *.views.json
+/MotionCapture-20*/
+archive.json
 *.bindings.json
 *.timestamps.csv
 *.incomplete.json

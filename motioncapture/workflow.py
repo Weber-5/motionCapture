@@ -15,6 +15,7 @@ from .calibration import load_motion_rig, recording
 from .geometry import MAX_ERROR_PX, MIN_ANGLE_DEG, MIN_SCORE
 from .layout import NAMES
 from .review import write_review
+from .storage import capture_id
 from .sync import (
     correct_events,
     host_timing,
@@ -250,6 +251,7 @@ def process(
         "schema": 2,
         "source": inputs.source,
         "trial": inputs.trial,
+        "capture_id": capture_id(inputs.info) if inputs.info else None,
         "provider": net.provider,
         "onnxruntime": ort.__version__,
         "models": models,
