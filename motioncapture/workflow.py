@@ -15,7 +15,15 @@ from .calibration import load_motion_rig, recording
 from .geometry import MAX_ERROR_PX, MIN_ANGLE_DEG, MIN_SCORE
 from .layout import NAMES
 from .review import write_review
-from .sync import correct_events, host_timing, parse_events, review_host, review_led, usb_timing
+from .sync import (
+    correct_events,
+    host_timing,
+    motion_timing,
+    parse_events,
+    review_host,
+    review_led,
+    usb_timing,
+)
 from .video import infer_track
 
 METRICS = "metrics.json"
@@ -140,6 +148,7 @@ def process(
     flip=False,
     anatomy=False,
     reconstruction="joint",
+    motion_sync=False,
     refine_frames=0,
     compare_views=False,
     progress=None,
@@ -199,13 +208,20 @@ def process(
         tracks.append(track)
         notify(f"{camera.name}  {len(track.time)} frames")
     t1 = perf_counter()
+    review = inputs.review
+    clocks = inputs.clocks
+    if motion_sync and inputs.info and review and review["method"] == "host":
+        notify("正在按人体动作复核机位时差")
+        review = motion_timing(tracks, review, inputs.info, check)
+        clocks = np.asarray(review["timing"]["clocks"])
+    aligned_at = perf_counter()
     notify(
         "正在进行多视角重建、骨长与时间连续性优化"
         if reconstruction == "joint"
         else "正在按相机时钟对齐并逐帧重建三维点"
     )
     capture = reconstruct(
-        tracks, inputs.clocks, refine_frames=refine_frames, check=check, method=reconstruction
+        tracks, clocks, refine_frames=refine_frames, check=check, method=reconstruction
     )
     t2 = perf_counter()
     coverage = capture.coverage()
@@ -243,15 +259,17 @@ def process(
         "input_frames": {tr.camera.name: len(tr.time) for tr in tracks},
         "input_check_s": round(start_processing - started, 3),
         "model_setup_s": round(start - start_processing, 3),
-        "clocks": {c.name: row.tolist() for c, row in zip(cameras, inputs.clocks)},
-        "timing_method": inputs.review["method"] if inputs.review else "public",
-        "timing_warning": inputs.review["timing"].get("warning") if inputs.info else None,
+        "clocks": {c.name: row.tolist() for c, row in zip(cameras, clocks)},
+        "timing_method": review["method"] if review else "public",
+        "timing_warning": review["timing"].get("warning") if inputs.info else None,
+        "motion_sync": review.get("motion_sync") if review else None,
+        "motion_sync_s": round(aligned_at - t1, 3),
         "readout_ms": {tr.camera.name: tr.readout_ms for tr in tracks},
         "frames": len(capture.time),
         "duration_s": float(np.ptp(capture.time)),
         "time_origin_s": float(capture.time[0]),
         "decode_and_inference_s": round(t1 - start, 3),
-        "geometry_s": round(t2 - t1, 3),
+        "geometry_s": round(t2 - aligned_at, 3),
         "reconstruction": {**capture.optimization, "quality": quality},
         "coverage": coverage,
         "rotation_refinement": capture.validation,
@@ -269,9 +287,9 @@ def process(
     with TemporaryDirectory(dir=destination.parent, prefix=".working-") as staging:
         folder = Path(staging) / "export"
         capture.save(folder, check=check)
-        if inputs.review:
+        if review:
             (folder / "timing.json").write_text(
-                json.dumps(inputs.review, ensure_ascii=False, allow_nan=False, indent=2),
+                json.dumps(review, ensure_ascii=False, allow_nan=False, indent=2),
                 encoding="utf-8",
             )
         write_review(

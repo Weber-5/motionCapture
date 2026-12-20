@@ -149,7 +149,7 @@
         <button aria-label="关闭对时">×</button>
       </form>
       <div id="sync-summary"></div>
-      <p>无 LED 时按电脑收帧时间粗对齐。也可逐帧指定四路都能看到的首尾事件，中间事件用于复核。</p>
+      <p>电脑时间为初始对齐。开启动作校正后，在解析详情查看修正值。也可逐帧指定四路都能看到的首尾事件，中间事件用于复核。</p>
       <button id="use-host-time" hidden>跳过 LED，使用电脑时间</button>
       <button id="edit-events">逐帧指定事件</button>
       <section id="editor" hidden>
@@ -203,6 +203,8 @@
         </select>
       </label>
       <p>联合优化按本次动作估计肢段长度，保留缺测。改变重建方式只影响后续解析。</p>
+      <label class="row">按人体动作自动校正时差<input type="checkbox" id="motion-sync" checked /></label>
+      <p>仅作用于电脑时间。解析时分别用前后两段动作估计和复核，证据不足时保留原时间。LED 和手动对时优先。</p>
       <label class="row">镜像增强（增加耗时）<input type="checkbox" id="flip" /></label>
       <button id="demo" class="wide primary">解析已缓存的公开样例</button>
       <p>

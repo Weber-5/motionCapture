@@ -70,7 +70,7 @@ function timingPanel(info) {
       " · 文件已校验　" +
       (!sync.timing
         ? "可改用电脑时间或逐帧指定事件。"
-        : sync.method==="host" ? "电脑时间粗对齐 · 同步精度未验证"
+        : sync.method==="host" ? ($("motion-sync").checked ? "电脑时间初对齐 · 解析时按动作复核" : "电脑时间粗对齐 · 同步精度未验证")
         : (sync.method === "manual" ? "手动对时" : "LED 对时") +
           (sync.timing.check_residual_ms === null ? " · 未独立验证" : " · 已检查中间事件"));
   } else {

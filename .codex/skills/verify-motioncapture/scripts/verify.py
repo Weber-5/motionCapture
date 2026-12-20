@@ -32,6 +32,7 @@ TESTS = {
     "03": ["test_recording.py", "test_rig.py"],
     "04": [
         "test_usb_calibration.py",
+        "test_sweep.py",
         "test_pipeline.py::test_floor_coherent_units_and_world_axes",
         "test_pipeline.py::test_targets_and_help",
     ],
@@ -39,6 +40,7 @@ TESTS = {
         "test_sync.py",
         "test_usb_timing.py",
         "test_host_timing.py",
+        "test_motion_sync.py",
         "test_pipeline.py::test_event_offset_drift_and_mixed_rate",
         "test_pipeline.py::test_skips_dropped_frame_gaps_and_endpoints",
     ],

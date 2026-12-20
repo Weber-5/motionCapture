@@ -285,6 +285,7 @@ class Station:
                 anatomy=message.get("anatomy") is True,
                 flip=message.get("flip") is True,
                 reconstruction=message.get("reconstruction", "joint"),
+                motion_sync=message.get("motion_sync", True) is True,
                 progress=update,
                 cancelled=self.cancel.is_set,
                 started=start_time,

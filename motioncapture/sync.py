@@ -8,6 +8,7 @@ import numpy as np
 
 from .analysis import event_clocks
 from .layout import NAMES, SIZE
+from .motion_sync import refine_motion_clocks
 from .recording import NS, precise_times, timestamps
 from .video import frames
 
@@ -238,6 +239,33 @@ def review_host(root, info, previous=None):
 
 def review_take(root, info):
     return review_led(root, info) if info.get("led_rois") else review_host(root, info)
+
+
+def motion_timing(tracks, review, info, check=None):
+    """Add solve-specific evidence without changing the reviewed host clocks."""
+    if review["method"] != "host" or not review.get("timing"):
+        raise ValueError("动作校正仅适用于已核验的电脑时间")
+    host = review["timing"]
+    if [t.camera.name for t in tracks] != host["camera_order"]:
+        raise ValueError("动作校正的机位次序与时间戳不一致")
+    clocks, evidence = refine_motion_clocks(tracks, host["clocks"], check)
+    report = {**review, "motion_sync": evidence}
+    if evidence["applied"]:
+        updated = {
+            **host,
+            "warning": "按人体动作修正电脑时间，未经独立闪光验证。无线延迟变化仍可能导致错位。",
+            "clocks": clocks.tolist(),
+            "mapping": {
+                n: {**host["mapping"][n], "b_s": float(row[1])}
+                for n, row in zip(host["camera_order"], clocks)
+            },
+        }
+        report.update(
+            method="motion",
+            host_timing=host,
+            timing=_with_overlap(info, updated, 1000 / host["frame_ms"]),
+        )
+    return report
 
 
 def review_led(root, info):

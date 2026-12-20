@@ -15,7 +15,7 @@ function analysisPanel(info) {
   $("cancel-solve").hidden = info.job?.kind !== "solve";
   $("summary").hidden = !result || busy;
   $("view-result").hidden = !result || busy;
-  for (const item of ["provider", "anatomy", "flip", "reconstruction"]) $(item).disabled = busy;
+  for (const item of ["provider", "anatomy", "flip", "reconstruction", "motion-sync"]) $(item).disabled = busy;
   if (busy || !display) return;
   if (info.sync?.timing && !info.motion_rig && !marking) {
     $("record-help").textContent = "录像已对时，但缺少对应标定。请先保存标定再重新录制。";
@@ -33,7 +33,8 @@ function analysisPanel(info) {
       "% · " +
       m.provider +
       " · " + reconstructionLabel(m.reconstruction?.method) +
-      (m.timing_method==="host" ? " · 电脑时间粗对齐，未经验证" : "");
+      (m.timing_method === "motion" ? " · 已按动作校正，未经闪光验证" :
+        m.timing_method === "host" ? " · 电脑时间粗对齐，未经验证" : "");
   }
 }
 $("history").onclick = () => {
@@ -66,6 +67,7 @@ async function startAnalysis(demo) {
     anatomy: $("anatomy").value === "anatomical",
     reconstruction: $("reconstruction").value,
     flip: $("flip").checked,
+    motion_sync: $("motion-sync").checked,
   });
 }
 $("solve").onclick = () => startAnalysis(false);
@@ -83,6 +85,17 @@ $("summary").onclick = () => {
   };
   add("实际后端", m.provider);
   if(m.timing_method==="host") add("对时方式","电脑收帧时间 · 未独立验证");
+  if (m.motion_sync) {
+    const sync = m.motion_sync;
+    add("动作对时", sync.applied ? "已校正 · 未独立验证" : "保留电脑时间");
+    out.append(make("p", sync.reason, sync.applied ? "" : "warning"));
+    if (sync.applied) {
+      for (const [name, dt] of Object.entries(sync.offsets_ms))
+        add(cameras.get(name).label + " 校正量", (dt > 0 ? "+" : "") + dt.toFixed(1) + " ms");
+      add("复核段运动误差", sync.check_motion_px.map((x) => x.toFixed(2)).join(" → ") + " px");
+      out.append(make("p", "正号表示在该路选取稍晚的帧。运动误差反映多视角一致性，不能给出实际曝光时差。"));
+    }
+  }
   add("解析骨架", m.anatomy ? "解剖 · 168 点" : "基础 · 133 点");
   add("三维重建", reconstructionLabel(m.reconstruction?.method));
   add("重建帧数 / 片长", m.frames + " / " + m.duration_s.toFixed(3) + " s");

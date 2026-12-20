@@ -80,6 +80,11 @@ def parser():
     sync = motion.add_mutually_exclusive_group(required=True)
     sync.add_argument("--led", action="store_true", help="align USB videos by their marked LED")
     sync.add_argument(
+        "--motion-sync",
+        action="store_true",
+        help="test pose-based corrections to measured host timestamps during reconstruction",
+    )
+    sync.add_argument(
         "--host-time",
         action="store_true",
         help="roughly align a recorded take by host timestamps without LED",
@@ -177,7 +182,7 @@ def solve(args):
             events=args.events,
             synced=args.synced,
             led=args.led,
-            host_time=args.host_time,
+            host_time=args.host_time or args.motion_sync,
         )
     result = process(
         inputs,
@@ -186,6 +191,7 @@ def solve(args):
         flip=args.flip,
         anatomy=args.anatomy,
         reconstruction=args.reconstruction,
+        motion_sync=getattr(args, "motion_sync", False),
         refine_frames=args.refine_frames,
         compare_views=getattr(args, "compare_views", False),
         started=started,
