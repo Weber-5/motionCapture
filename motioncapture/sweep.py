@@ -52,12 +52,23 @@ class Views:
         self.accepted = []
         self.seen = np.full((32, len(POINTS), 2), np.nan, dtype=np.float32)
         self.covered = set()
+        self.positions = []
+        self.last = np.full((len(POINTS), 2), np.nan, dtype=np.float32)
+        self.position = -1
 
     def add(self, found):
         if found is None:
             return False
         n = len(self.accepted)
         ids, uv = _ids(found), found[1]
+        # Keep sampling positions on the original sequence of distinct movements.
+        # Revisiting a pose must neither add evidence nor shift all later quantiles.
+        step = np.linalg.norm(self.last[ids] - uv, axis=1)
+        shared = step[np.isfinite(step)]
+        if len(shared) < 8 or np.median(shared) >= 3:
+            self.last.fill(np.nan)
+            self.last[ids] = uv
+            self.position += 1
         if n:
             delta = self.seen[:n, ids] - uv
             distance = np.hypot(delta[..., 0], delta[..., 1])
@@ -71,9 +82,26 @@ class Views:
             self.seen = np.concatenate([self.seen, np.full_like(self.seen, np.nan)])
         self.seen[n, ids] = uv
         self.accepted.append(found)
+        self.positions.append(self.position)
         grid = np.clip((uv * 3 / SIZE).astype(int), 0, 2)
         self.covered.update((grid[:, 1] * 3 + grid[:, 0]).tolist())
         return True
+
+    def fitting_views(self, limit):
+        if len(self.accepted) <= limit:
+            return self.accepted
+        # Map original time quantiles to nearby unique views, leaving enough
+        # unselected entries for later quantiles even after a long repeated pose.
+        targets = np.linspace(0, self.position, limit, dtype=int)
+        positions = np.asarray(self.positions)
+        chosen = []
+        first = 0
+        for k, target in enumerate(targets):
+            stop = len(positions) - (limit - k) + 1
+            index = first + int(np.argmin(np.abs(positions[first:stop] - target)))
+            chosen.append(self.accepted[index])
+            first = index + 1
+        return chosen
 
     def tilt(self, square_mm):
         if len(self.accepted) < 6:
@@ -372,7 +400,7 @@ def fit_sweep(root, info, square_mm, progress, *, legacy=False):
                 return cal.fit_lens(root / name, usb=True, square_mm=square_mm, progress=report)
             path = root / name / "intrinsics.mkv"
             views, cached, missed = _scan(path, stream, cache.get(name, {}), report)
-            used = _subset(views.accepted, 40)
+            used = views.fitting_views(40)
             lens = cal.fit_views(name, SIZE, used, square_mm)
             lens.report.update(
                 unique_views=len(views.accepted),

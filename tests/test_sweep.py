@@ -132,3 +132,18 @@ def test_tilt_estimate_is_provisional_and_gate_applies_to_final_fit(monkeypatch)
     monkeypatch.setattr(cal, "estimate_lens", lambda *a: (0.3, lens.K, lens.distortion, 14.99))
     with pytest.raises(ValueError, match="cam02.*15"):
         cal.fit_views("cam02", SIZE, lane.views.accepted, 45)
+
+
+def test_returning_to_prior_view_preserves_time_quantiles_without_double_count():
+    views = sweep.Views()
+    points = sweep.POINTS
+    poses = [(points, points[:, :2] * 100 + [k * 10, 10]) for k in range(12)]
+    order = [0, 1, 2, 3, 4, 5, 1, 6, 7, 8, 9, 10, 11]
+    for index in order:
+        views.add(poses[index])
+    assert len(views.accepted) == 12
+    assert views.positions == [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]
+    chosen = views.fitting_views(4)
+    assert [int(p[0, 0] // 10) for _, p in chosen] == [0, 4, 7, 11]
+    chosen = views.fitting_views(7)
+    assert len({id(p) for _, p in chosen}) == 7

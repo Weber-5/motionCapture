@@ -22,7 +22,7 @@ python -m motioncapture calibrate-usb <镜头目录> <地面目录> --lens-squar
 python -m motioncapture calibrate-usb <镜头目录> <地面目录> --lens-square-mm 45 --floor-square-mm 90 --legacy-scan --rig .local/serial.rig.json
 ```
 
-`--legacy-scan` 仅用于回归对比，会重新解码视频、串行检测，仅比较相邻的已接收视图。正式采集使用默认路径。不同去重结果会改变均匀抽样位置。检查焦距、主点、畸变、RMS、地面位置和独立实物标尺，单靠板上重投影误差不能证明场地尺度。
+`--legacy-scan` 仅用于回归对比，会重新解码视频、串行检测，仅比较相邻的已接收视图。正式采集使用默认路径。默认路径在原运动序列上确定抽样位置，再取附近未重复的视图。重复姿态不会虚增计数，也不会让其他采样位置整体偏移。检查焦距、主点、畸变、RMS、地面位置和独立实物标尺，单靠板上重投影误差不能证明场地尺度。
 
 ## 现场复测
 
