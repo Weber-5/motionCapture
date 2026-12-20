@@ -55,7 +55,9 @@ def test_gpu_import_verifies_archive_and_each_allowed_file(scratch, monkeypatch)
     }
     monkeypatch.setattr(cuda_runtime, "PACKAGES", [spec])
     cuda_runtime.prepare_gpu(scratch, print)
-    assert list(cuda_runtime.checked_directory().iterdir()) == [cuda_runtime.RUNTIME / "demo.dll"]
+    assert list(cuda_runtime.checked_directory().iterdir()) == [
+        (cuda_runtime.RUNTIME / "demo.dll").resolve()
+    ]
     assert not list(scratch.rglob("not-selected.txt"))
     (cuda_runtime.RUNTIME / "demo.dll").write_bytes(b"damaged")
     with pytest.raises(ValueError, match="校验"):

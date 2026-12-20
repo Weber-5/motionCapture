@@ -59,7 +59,7 @@ def test_custom_root_survives_restart_disconnect_and_restore_without_moving(stat
     target = scratch / "实验 数据"
     changed = station.action({"op": "set-storage", "directory": str(target)})
     assert not changed["history"] and not changed["storage"]["error"]
-    assert station.root == target / "studio-simulated"
+    assert station.root.samefile(target / "studio-simulated")
     assert changed["capacity"]["free_bytes"] > 0
     _record(station, "new")
     other = Station(home, True)
