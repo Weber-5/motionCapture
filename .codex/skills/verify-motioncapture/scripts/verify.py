@@ -44,6 +44,7 @@ TESTS = {
     ],
     "06": [
         "test_geometry.py",
+        "test_reconstruction.py",
         "test_pose.py",
         "test_initialization.py",
         "test_pipeline.py",

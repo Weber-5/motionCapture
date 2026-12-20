@@ -97,6 +97,7 @@ def write_review(
         "angle_columns": [list(ANGLES)[i] for i in ANGLE_ORDER],
         "source": "Pose2Sim" if demo else "模拟采集" if simulated else "本地采集",
         "trial": trial,
+        "reconstruction": capture.optimization.get("method"),
         "timing_warning": timing_warning,
         "time_origin_s": float(capture.time[0]),
         "anatomy": anatomy,

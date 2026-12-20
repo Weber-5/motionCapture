@@ -1,4 +1,7 @@
 "use strict";
+function reconstructionLabel(method) {
+  return { joint: "联合优化", robust: "鲁棒逐帧", classic: "原版 DLT" }[method] || "历史版本";
+}
 function analysisPanel(info) {
   const busy = !!info.job || !!info.recording,
     display = page === "record";
@@ -12,7 +15,7 @@ function analysisPanel(info) {
   $("cancel-solve").hidden = info.job?.kind !== "solve";
   $("summary").hidden = !result || busy;
   $("view-result").hidden = !result || busy;
-  for (const item of ["provider", "anatomy", "flip"]) $(item).disabled = busy;
+  for (const item of ["provider", "anatomy", "flip", "reconstruction"]) $(item).disabled = busy;
   if (busy || !display) return;
   if (info.sync?.timing && !info.motion_rig && !marking) {
     $("record-help").textContent = "录像已对时，但缺少对应标定。请先保存标定再重新录制。";
@@ -29,6 +32,7 @@ function analysisPanel(info) {
       (100 * main.complete_fraction).toFixed(1) +
       "% · " +
       m.provider +
+      " · " + reconstructionLabel(m.reconstruction?.method) +
       (m.timing_method==="host" ? " · 电脑时间粗对齐，未经验证" : "");
   }
 }
@@ -60,6 +64,7 @@ async function startAnalysis(demo) {
     demo,
     device: $("provider").value,
     anatomy: $("anatomy").value === "anatomical",
+    reconstruction: $("reconstruction").value,
     flip: $("flip").checked,
   });
 }
@@ -79,6 +84,7 @@ $("summary").onclick = () => {
   add("实际后端", m.provider);
   if(m.timing_method==="host") add("对时方式","电脑收帧时间 · 未独立验证");
   add("解析骨架", m.anatomy ? "解剖 · 168 点" : "基础 · 133 点");
+  add("三维重建", reconstructionLabel(m.reconstruction?.method));
   add("重建帧数 / 片长", m.frames + " / " + m.duration_s.toFixed(3) + " s");
   add("解码与推理 / 三维重建", m.decode_and_inference_s + " s / " + m.geometry_s + " s");
   add("全程离线解析", m.total_s + " s");
@@ -87,6 +93,24 @@ $("summary").onclick = () => {
     "12 点齐全帧",
     c.complete_frames + " / " + c.frames + "（" + (100 * c.complete_fraction).toFixed(2) + "%）",
   );
+  const report = m.reconstruction;
+  if (report?.quality) {
+    const { before_motion_fit: before, final } = report.quality;
+    const downweighted = Object.entries(report.view_weights || {})
+      .filter(([, weight]) => weight < 1)
+      .map(([name]) => name);
+    if (downweighted.length)
+      out.append(
+        make("p", downweighted.join("、") + " 与其他机位持续不一致，已降低权重。请复核标定、对时和目标遮挡。", "warning"),
+      );
+    const value = (key) => (before ? before[key] + " → " : "") + final[key] + " 次";
+    if (before) out.append(make("p", "本次逐帧重建 → 联合优化，统计相邻有效帧。"));
+    add("左右髋位移超过 10 cm", value("hip_over_10cm"));
+    add("左右膝弯曲角变化超过 15°", value("knee_over_15deg"));
+    if (final.median_limb_std_over_median !== null)
+      add("四肢相对长度波动中位数", (final.median_limb_std_over_median * 100).toFixed(2) + "%");
+    out.append(make("p", "快速动作也会产生较大变化。请结合原片确认抬腿和下蹲幅度。"));
+  }
   const init = m.initialization;
   if (init) {
     add("站姿初始化", { ready: "通过", review: "需复查", insufficient: "证据不足" }[init.status]);

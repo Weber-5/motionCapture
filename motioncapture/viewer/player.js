@@ -127,6 +127,11 @@ function mountMotionPlayer(root, data, host = null) {
   scene.dataset.points = ids.quality.length;
   el("model-name").textContent = data.anatomy ? "解剖骨架 · 168 点" : "基础骨架 · 133 点";
   el("model-name").title = data.anatomy ? "YOLOX + RTMW-L + SynthPose-B" : "YOLOX + RTMW-L";
+  const method = { joint: "多视角 · 骨长与时序联合优化", robust: "鲁棒多视角 · 逐帧", classic: "原版 DLT · 逐帧" }[data.reconstruction];
+  if (method) {
+    el("method").textContent = method;
+    el("method").hidden = false;
+  }
   const graph = createMotionCurve(el("curve"), model);
   const scheme = matchMedia("(prefers-color-scheme: dark)");
   const prefKey = "motioncapture-appearance-v1";

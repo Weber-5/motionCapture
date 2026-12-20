@@ -9,9 +9,10 @@ from time import perf_counter
 
 import numpy as np
 
-from .analysis import event_clocks, initialize, reconstruct
+from .analysis import METHODS, event_clocks, initialize, motion_quality, reconstruct
 from .assets import DEMO, POSE2SIM_REV, checked_demo, checked_models, demo_cameras
 from .calibration import load_motion_rig, recording
+from .geometry import MAX_ERROR_PX, MIN_ANGLE_DEG, MIN_SCORE
 from .layout import NAMES
 from .review import write_review
 from .sync import correct_events, host_timing, parse_events, review_host, review_led, usb_timing
@@ -138,6 +139,7 @@ def process(
     device="cuda",
     flip=False,
     anatomy=False,
+    reconstruction="joint",
     refine_frames=0,
     compare_views=False,
     progress=None,
@@ -155,6 +157,8 @@ def process(
     demo = inputs.source == "Pose2Sim"
     if refine_frames < 0 or (refine_frames and len(cameras) < 3):
         raise ValueError("Use a nonnegative prefix length, and 3+ cameras for refinement")
+    if reconstruction not in METHODS:
+        raise ValueError("请选择有效的三维重建方式")
 
     def check():
         if cancelled and cancelled():
@@ -195,13 +199,22 @@ def process(
         tracks.append(track)
         notify(f"{camera.name}  {len(track.time)} frames")
     t1 = perf_counter()
-    notify("正在按相机时钟对齐并重建三维点")
-    capture = reconstruct(tracks, inputs.clocks, refine_frames=refine_frames, check=check)
+    notify(
+        "正在进行多视角重建、骨长与时间连续性优化"
+        if reconstruction == "joint"
+        else "正在按相机时钟对齐并逐帧重建三维点"
+    )
+    capture = reconstruct(
+        tracks, inputs.clocks, refine_frames=refine_frames, check=check, method=reconstruction
+    )
     t2 = perf_counter()
     coverage = capture.coverage()
     main = coverage["main_12"]
     if not main["count_ge_2"]:
         raise ValueError("主要关节均缺测。请检查单人全身是否入镜、相机顺序、标定与对时。")
+    quality = {"final": motion_quality(capture.time, capture.geometry)}
+    if capture.frame_geometry is not None:
+        quality["before_motion_fit"] = motion_quality(capture.time, capture.frame_geometry)
     setup = None
     if inputs.info:
         # The no-light guide starts at record time, even after a manual correction.
@@ -239,10 +252,15 @@ def process(
         "time_origin_s": float(capture.time[0]),
         "decode_and_inference_s": round(t1 - start, 3),
         "geometry_s": round(t2 - t1, 3),
+        "reconstruction": {**capture.optimization, "quality": quality},
         "coverage": coverage,
         "rotation_refinement": capture.validation,
         "initialization": setup,
-        "thresholds": {"score": 0.30, "max_residual_px": 12, "min_ray_angle_deg": 12},
+        "thresholds": {
+            "score": MIN_SCORE,
+            "max_residual_px": MAX_ERROR_PX,
+            "min_ray_angle_deg": MIN_ANGLE_DEG,
+        },
     }
     if compare_views:
         metrics["comparison"] = capture.compare_views()

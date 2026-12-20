@@ -2,16 +2,17 @@
 
 import csv
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
 
 import numpy as np
 
 from .geometry import Reconstruction, triangulate
+from .kinematics import optimize
 from .landmarks import ANGLES, JOINTS, MIDPOINTS, catalog, derived_points, geometry_angle
 from .markers import NAMES
-from .refine import leave_one_out, refine_rotations
+from .refine import leave_one_out, refine_rotations, view_consistency
 from .video import align
 
 PARTS = {
@@ -20,6 +21,7 @@ PARTS = {
     "face_68": slice(23, 91),
     "hands_42": slice(91, 133),
 }
+METHODS = ("joint", "robust", "classic")
 
 
 def event_clocks(events):
@@ -46,6 +48,36 @@ def bend(xyz, triplet):
     return geometry_angle(xyz, (a, b), (b, c))
 
 
+def motion_quality(times, geometry):
+    """Descriptive continuity measures. A rapid step can also be genuine motion."""
+    xyz = geometry.xyz
+    dt = np.diff(times)
+    adjacent = dt <= 1.6 * np.median(dt)
+    steps = np.linalg.norm(np.diff(xyz[:, 5:17], axis=0), axis=-1)[adjacent]
+    knees = np.column_stack([bend(xyz, JOINTS[k]) for k in ("left_knee", "right_knee")])
+    change = np.abs(np.diff(knees, axis=0))[adjacent]
+    lengths = []
+    for a, b, c in JOINTS.values():
+        for i, j in ((a, b), (b, c)):
+            values = np.linalg.norm(xyz[:, i] - xyz[:, j], axis=1)
+            valid = values[np.isfinite(values)]
+            if len(valid) >= 8 and np.median(valid) > 1e-6:
+                lengths.append(float(np.std(valid) / np.median(valid)))
+    return {
+        "steps": int(np.isfinite(steps).sum()),
+        "over_10cm": int((steps > 0.10).sum()),
+        "over_20cm": int((steps > 0.20).sum()),
+        "hip_steps": int(np.isfinite(steps[:, 6:8]).sum()),
+        "hip_over_10cm": int((steps[:, 6:8] > 0.10).sum()),
+        "knee_steps": int(np.isfinite(change).sum()),
+        "knee_over_15deg": int((change > 15).sum()),
+        "knee_step_p95_deg": float(np.nanpercentile(change, 95))
+        if np.isfinite(change).any()
+        else None,
+        "median_limb_std_over_median": float(np.median(lengths)) if lengths else None,
+    }
+
+
 @dataclass
 class Capture:
     time: np.ndarray
@@ -55,6 +87,8 @@ class Capture:
     validation: dict
     tracks: list | None = None
     clocks: np.ndarray | None = None
+    frame_geometry: Reconstruction | None = None
+    optimization: dict = field(default_factory=dict)
 
     @property
     def angles(self):
@@ -79,6 +113,7 @@ class Capture:
                 for n in range(2, len(self.cameras) + 1)
             }
             for part, sl in parts.items()
+            if sl.start < count.shape[1]
         }
 
         main = count[:, 5:17]
@@ -103,7 +138,7 @@ class Capture:
             for indices in combinations(range(len(self.cameras)), size):
                 cams = [self.cameras[i] for i in indices]
                 obs = body[list(indices)].reshape(size, -1, 3)
-                result = triangulate(cams, obs)
+                result = triangulate(cams, obs, robust=self.optimization.get("method") != "classic")
                 ok = result.inliers.sum(axis=0).reshape(-1, 12) >= 2
                 names = "+".join(c.name for c in cams)
                 output["complete_12_point_frames"][names] = int(ok.all(axis=1).sum())
@@ -117,6 +152,16 @@ class Capture:
         derived = self.derived
         angles = self.angles
         source = {}
+        if self.frame_geometry is not None:
+            frame = self.frame_geometry
+            source.update(
+                frame_xyz_m=frame.xyz,
+                frame_inliers=frame.inliers,
+                frame_rms_px=frame.rms_px,
+                frame_angle_deg=frame.angle_deg,
+            )
+        if self.optimization:
+            source["reconstruction_method"] = self.optimization["method"]
         if self.tracks:
             for i, track in enumerate(self.tracks):
                 source[f"source_time_s_{i}"] = track.time
@@ -229,15 +274,15 @@ def number(value):
     return format(value, ".12g") if np.isfinite(value) else ""
 
 
-def _refine(cameras, obs, prefix):
+def _refine(cameras, obs, prefix, *, robust=True):
     if not 0 < prefix < obs.shape[1]:
         raise ValueError("Use a calibration prefix followed by separate evaluation frames")
     body = obs[:, :, 5:17]
     train = body[:, :prefix].reshape(len(cameras), -1, 3)
     test = body[:, prefix:].reshape(len(cameras), -1, 3)
     fitted, degrees = refine_rotations(cameras, train)
-    before = leave_one_out(cameras, test)
-    after = leave_one_out(fitted, test)
+    before = leave_one_out(cameras, test, robust=robust)
+    after = leave_one_out(fitted, test, robust=robust)
     common = np.isfinite(before) & np.isfinite(after)
     if not common.any():
         raise ValueError("No shared holdout observations to check the correction")
@@ -257,19 +302,31 @@ def _refine(cameras, obs, prefix):
     return (fitted if metrics["applied"] else cameras), metrics
 
 
-def reconstruct(tracks, clocks, *, refine_frames=0, check=None):
+def reconstruct(tracks, clocks, *, refine_frames=0, check=None, method="joint"):
+    if method not in METHODS:
+        raise ValueError("Unknown reconstruction method")
     times, obs = align(tracks, clocks)
     cameras = [tr.camera for tr in tracks]
     metrics = {}
     if refine_frames:
-        cameras, metrics = _refine(cameras, obs, refine_frames)
+        cameras, metrics = _refine(cameras, obs, refine_frames, robust=method != "classic")
+    weights, pairs = (
+        view_consistency(cameras, obs) if method != "classic" else (np.ones(len(cameras)), [])
+    )
     parts = []
     # Bound the SVD working set even for long recordings.
     for start in range(0, len(times), 64):
         if check:
             check()
         batch = obs[:, start : start + 64]
-        parts.append(triangulate(cameras, batch.reshape(len(cameras), -1, 3)))
+        parts.append(
+            triangulate(
+                cameras,
+                batch.reshape(len(cameras), -1, 3),
+                robust=method != "classic",
+                view_weights=weights,
+            )
+        )
     count = obs.shape[2]
     geo = Reconstruction(
         np.concatenate([p.xyz for p in parts]).reshape(-1, count, 3),
@@ -277,7 +334,27 @@ def reconstruct(tracks, clocks, *, refine_frames=0, check=None):
         np.concatenate([p.rms_px for p in parts]).reshape(-1, count),
         np.concatenate([p.angle_deg for p in parts]).reshape(-1, count),
     )
-    return Capture(times, obs, cameras, geo, metrics, tracks, np.asarray(clocks, dtype=float))
+    before = None
+    report = {}
+    if method == "joint":
+        before = geo
+        geo, report = optimize(cameras, times, obs, before, weights, check)
+    return Capture(
+        times,
+        obs,
+        cameras,
+        geo,
+        metrics,
+        tracks,
+        np.asarray(clocks, dtype=float),
+        before,
+        {
+            "method": method,
+            "view_weights": dict(zip((c.name for c in cameras), weights.tolist())),
+            "view_pairs": pairs,
+            **report,
+        },
+    )
 
 
 def initialize(capture, first_flash_s):

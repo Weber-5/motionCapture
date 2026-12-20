@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from time import perf_counter
 
+from .analysis import METHODS
 from .assets import fetch
 from .calibration import board_svg, calibrate, calibrate_usb, save_rig
 from .devices import VIRTUAL, discover, inventory, probe, read_bindings, resolve, save_bindings
@@ -97,6 +98,12 @@ def parser():
         mode.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
         mode.add_argument("--flip", action="store_true", help="also run mirrored pose crops")
         mode.add_argument(
+            "--reconstruction",
+            choices=METHODS,
+            default="joint",
+            help="joint: robust views + bone and time constraints (default). robust: per-frame refinement. classic: original DLT",
+        )
+        mode.add_argument(
             "--refine-frames",
             type=int,
             default=0,
@@ -177,6 +184,7 @@ def solve(args):
         device=args.device,
         flip=args.flip,
         anatomy=args.anatomy,
+        reconstruction=args.reconstruction,
         refine_frames=args.refine_frames,
         compare_views=getattr(args, "compare_views", False),
         started=started,

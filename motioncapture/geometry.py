@@ -6,6 +6,10 @@ from itertools import combinations
 import cv2
 import numpy as np
 
+MIN_SCORE = 0.30
+MAX_ERROR_PX = 12.0
+MIN_ANGLE_DEG = 12.0
+
 
 @dataclass
 class Camera:
@@ -50,12 +54,25 @@ class Camera:
         )
         return pixels.reshape(-1, 2)
 
+    def linearize(self, xyz):
+        """Image coordinates and their 2 x 3 derivative w.r.t. a world point."""
+        pixels, jac = cv2.projectPoints(
+            np.ascontiguousarray(xyz, dtype=float).reshape(-1, 3),
+            self.R,
+            self.t,
+            self.K,
+            self.distortion,
+        )
+        # Translation columns differentiate camera-space coordinates. The
+        # world-space derivative also contains the camera rotation.
+        return pixels.reshape(-1, 2), jac[:, 3:6].reshape(-1, 2, 3) @ self.R
+
     def normalized(self, pixels):
         return cv2.undistortPoints(
             np.ascontiguousarray(pixels, dtype=float).reshape(-1, 1, 2), self.K, self.distortion
         ).reshape(-1, 2)
 
-    def usable(self, observations, min_score=0.3):
+    def usable(self, observations, min_score=MIN_SCORE):
         """A pose prior may predict points beyond the actual image boundary."""
         xy = observations[..., :2]
         return (
@@ -96,11 +113,120 @@ def _errors(cameras, xyz, pixels):
     return errors
 
 
-def triangulate(cameras, observations, *, min_score=0.3, max_error_px=12.0, min_angle_deg=12.0):
-    """Triangulate synchronized (view, point, [u, v, score]) observations in camera order.
+class ViewSet:
+    """Undistort once per batch. Always test residuals on the original sensor."""
 
-    Pair consensus rejects inconsistent views. Invalid points remain missing. Scores
-    are ranking weights from the detector, not calibrated probabilities.
+    def __init__(
+        self,
+        cameras,
+        obs,
+        min_score=MIN_SCORE,
+        max_error_px=MAX_ERROR_PX,
+        min_angle_deg=MIN_ANGLE_DEG,
+    ):
+        self.cameras = cameras
+        self.limit = max_error_px
+        self.min_angle = min_angle_deg
+        self.valid = np.stack([c.usable(v, min_score) for c, v in zip(cameras, obs)])
+        self.pixels = np.where(self.valid[..., None], obs[..., :2], 0.0)
+        self.weights = np.where(self.valid, np.minimum(obs[..., 2], 1.0), 0.0)
+        rows, rays = [], []
+        for cam, pixels in zip(cameras, self.pixels):
+            uv = cam.normalized(pixels)
+            p = np.column_stack((cam.R, cam.t))
+            rows.append((uv[..., None] * p[2] - p[:2]) * cam.K.diagonal()[:2, None])
+            ray = np.column_stack((uv, np.ones(len(uv)))) @ cam.R
+            rays.append(ray / np.linalg.norm(ray, axis=1, keepdims=True))
+        self.rows = np.asarray(rows)
+        self.angles = {}
+        for i, j in combinations(range(len(cameras)), 2):
+            dot = np.abs(np.sum(rays[i] * rays[j], axis=1))
+            self.angles[i, j] = np.degrees(np.arccos(np.clip(dot, 0, 1)))
+
+    def residuals(self, xyz):
+        errors = _errors(self.cameras, xyz, self.pixels)
+        return errors, self.valid & (errors <= self.limit)
+
+    def angle(self, support):
+        return np.maximum.reduce(
+            [np.where(support[i] & support[j], a, 0) for (i, j), a in self.angles.items()]
+        )
+
+    def pairs(self):
+        for (i, j), angle in self.angles.items():
+            use = self.valid[i] & self.valid[j] & (angle >= self.min_angle)
+            if use.any():
+                yield i, j, use, _dlt(self.rows[[i, j]], self.weights[[i, j]])
+
+    def measure(self, xyz, support=None):
+        err, ok = self.residuals(xyz)
+        if support is not None:
+            ok &= support
+        angle = self.angle(ok)
+        good = angle >= self.min_angle
+        ok[:, ~good] = False
+        rms = np.sqrt((np.where(ok, err, 0) ** 2).sum(axis=0) / np.maximum(1, ok.sum(axis=0)))
+        return Reconstruction(
+            np.where(good[:, None], xyz, np.nan),
+            ok,
+            np.where(good, rms, np.nan),
+            np.where(good, angle, np.nan),
+        )
+
+    def refine(self, xyz):
+        """Refine DLT in distorted pixels. Reject updates that lose geometrical support."""
+        err, support = self.residuals(xyz)
+        for _ in range(3):
+            h = np.zeros((len(xyz), 3, 3))
+            g = np.zeros_like(xyz)
+            for i, c in enumerate(self.cameras):
+                keep = support[i]
+                if not keep.any():
+                    continue
+                uv, jac = c.linearize(xyz[keep])
+                r = uv - self.pixels[i, keep]
+                w = self.weights[i, keep] / (1 + (err[i, keep] / self.limit) ** 2)
+                jt = jac.swapaxes(1, 2) * w[:, None, None]
+                h[keep] += jt @ jac
+                g[keep] += (jt @ r[..., None])[..., 0]
+            step = np.linalg.solve(h + np.eye(3) * 1e-6, g[..., None])[..., 0]
+            if np.max(np.abs(step)) < 1e-8:
+                break
+            trial = xyz - step
+            new_err, new_ok = self.residuals(trial)
+            # Compare the same sensors when support counts tie. Truncated errors
+            # stop one far-away detection dominating the inlier set.
+            gain = np.sum(
+                self.weights
+                * (np.minimum(err, self.limit) ** 2 - np.minimum(new_err, self.limit) ** 2),
+                axis=0,
+            )
+            extra = new_ok.sum(0) - support.sum(0)
+            take = ((extra > 0) | ((extra == 0) & (gain > 1e-9))) & (
+                self.angle(new_ok) >= self.min_angle
+            )
+            if not take.any():
+                break
+            xyz[take] = trial[take]
+            err[:, take], support[:, take] = new_err[:, take], new_ok[:, take]
+        return self.measure(xyz)
+
+
+def triangulate(
+    cameras,
+    observations,
+    *,
+    min_score=MIN_SCORE,
+    max_error_px=MAX_ERROR_PX,
+    min_angle_deg=MIN_ANGLE_DEG,
+    robust=True,
+    view_weights=None,
+):
+    """Triangulate synchronized (view, point, [u, v, score]) detections.
+
+    Exhaustive two-view hypotheses, then a consensus refit. Scores are ranking
+    weights, not calibrated probabilities. robust=False reproduces the original
+    framewise DLT estimator for comparison with existing exports.
     """
     obs = np.asarray(observations, dtype=float)
     if (
@@ -113,53 +239,41 @@ def triangulate(cameras, observations, *, min_score=0.3, max_error_px=12.0, min_
         raise ValueError("Provide [u, v, score] for each point in at least two views")
     if not (0 < min_score <= 1 and 0 < min_angle_deg <= 90 and 0 < max_error_px < np.inf):
         raise ValueError("Invalid triangulation thresholds")
-    n = obs.shape[1]
-    valid = np.stack([cam.usable(view, min_score) for cam, view in zip(cameras, obs)])
-    pixels = np.where(valid[..., None], obs[..., :2], 0.0)
-    weights = np.where(valid, np.minimum(obs[..., 2], 1.0), 0.0)
-    rows, rays = [], []
-    for i, cam in enumerate(cameras):
-        uv = cam.normalized(pixels[i])
-        p = np.column_stack((cam.R, cam.t))
-        rows.append((uv[..., None] * p[2] - p[:2]) * cam.K.diagonal()[:2, None])
-        ray = np.column_stack((uv, np.ones(n))) @ cam.R
-        rays.append(ray / np.linalg.norm(ray, axis=1, keepdims=True))
-    rows = np.asarray(rows)
-    pairs = {}
-    support = np.zeros_like(valid)
-    best = np.full(n, -np.inf)
-    for i, j in combinations(range(len(cameras)), 2):
-        dot = np.abs(np.sum(rays[i] * rays[j], axis=1))
-        angle = np.degrees(np.arccos(np.clip(dot, 0, 1)))
-        pairs[i, j] = angle
-        use = valid[i] & valid[j] & (angle >= min_angle_deg)
-        if not use.any():
-            continue
-        xyz = _dlt(rows[[i, j]], weights[[i, j]])
-        err = _errors(cameras, xyz, pixels)
-        ok = valid & (err <= max_error_px)
-        # Prefer more independent observations, then well-supported low-residual fits.
-        quality = np.sum(np.where(ok, weights / (1 + (err / max_error_px) ** 2), 0), axis=0)
-        rank = ok.sum(axis=0) + quality / (len(cameras) + 1)
+    views = ViewSet(cameras, obs, min_score, max_error_px, min_angle_deg)
+    if robust and view_weights is not None:
+        w = np.asarray(view_weights, dtype=float)
+        if w.shape != (len(cameras),) or not np.all((0 < w) & (w <= 1)):
+            raise ValueError("Expected one view weight in (0, 1] per camera")
+        views.weights *= w[:, None]
+    support = np.zeros_like(views.valid)
+    best = np.full(obs.shape[1], -np.inf)
+    seeds = np.full((obs.shape[1], 3), np.nan)
+    for i, j, use, xyz in views.pairs():
+        err, ok = views.residuals(xyz)
+        votes = views.weights / (1 + (err / max_error_px) ** 2)
+        if robust:
+            # Two nearly opposing rays may have a tiny residual but poor depth.
+            # Reward wider consensus and let near misses break close ties.
+            quality = votes.sum(0) * (0.35 + 0.65 * np.sin(np.radians(views.angle(ok))))
+        else:
+            quality = np.where(ok, votes, 0).sum(0)
+        rank = ok.sum(0) + quality / (len(cameras) + 1)
         take = use & ok[i] & ok[j] & (rank > best)
         support[:, take] = ok[:, take]
+        seeds[take] = xyz[take]
         best[take] = rank[take]
 
-    # Refit on all agreeing views. Never restore a view pruned for a large residual.
     for _ in cameras:
-        xyz = _dlt(rows, weights * support)
-        err = _errors(cameras, xyz, pixels)
-        remove = support & ~(err <= max_error_px)
+        xyz = _dlt(views.rows, views.weights * support)
+        _, ok = views.residuals(xyz)
+        remove = support & ~ok
         if not remove.any():
             break
         support[remove] = False
-    angle = np.maximum.reduce(
-        [np.where(support[i] & support[j], a, 0) for (i, j), a in pairs.items()]
-    )
-    good = angle >= min_angle_deg
-    xyz[~good] = np.nan
-    support[:, ~good] = False
-    rms = np.sqrt((np.where(support, err, 0) ** 2).sum(axis=0) / np.maximum(1, support.sum(axis=0)))
-    rms[~good] = np.nan
-    angle[~good] = np.nan
-    return Reconstruction(xyz, support, rms, angle)
+    if not robust:
+        return views.measure(xyz, support)
+    # A refit may violate the residual bound for a previously accepted view.
+    # Keep the better supported seed in this case, never an unsupported refit.
+    lost = ~np.isfinite(best) | (ok.sum(0) < np.floor(best)) | (views.angle(ok) < min_angle_deg)
+    xyz[lost] = seeds[lost]
+    return views.refine(xyz)

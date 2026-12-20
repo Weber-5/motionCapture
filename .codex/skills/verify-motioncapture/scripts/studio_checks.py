@@ -131,6 +131,11 @@ def studio(run):
                 expect(page.locator("#simulation")).to_be_visible()
                 click("设置")
                 profiles = page.locator("#anatomy")
+                method = page.get_by_role("combobox", name="三维重建方式")
+                expect(method).to_have_value("joint")
+                for variant in ("classic", "robust", "joint"):
+                    method.select_option(variant)
+                    expect(method).to_have_value(variant)
                 expect(profiles).to_have_value("basic")
                 expect(profiles).to_contain_text("基础 133 点")
                 profiles.select_option("anatomical")
@@ -321,6 +326,8 @@ def studio(run):
                         expect(scene).to_have_attribute("data-bones", str(count))
                         expect(trial).to_have_value(station.result["id"])
                         entry = station.result["metrics"]
+                        require(entry["reconstruction"]["method"] == "joint", "Wrong reconstruction")
+                        expect(page.locator("#mc-method")).to_contain_text("联合优化")
                         provider = (
                             "CUDAExecutionProvider"
                             if run.device == "cuda"

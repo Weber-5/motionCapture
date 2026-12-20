@@ -283,6 +283,7 @@ class Station:
                 device=message.get("device", "cuda"),
                 anatomy=message.get("anatomy") is True,
                 flip=message.get("flip") is True,
+                reconstruction=message.get("reconstruction", "joint"),
                 progress=update,
                 cancelled=self.cancel.is_set,
                 started=start_time,

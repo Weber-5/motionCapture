@@ -53,6 +53,8 @@ async function viewExport(id) {
         " · " +
         (value.anatomy ? "168 点" : "133 点") +
         " · " +
+        reconstructionLabel(value.reconstruction) +
+        " · " +
         (value.source === "Pose2Sim" ? "公开" : value.source === "simulated" ? "模拟" : "USB") +
         " · " +
         key,

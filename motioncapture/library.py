@@ -51,6 +51,9 @@ class Library:
                 "trial": str(data.get("trial") or "动作"),
                 "source": data.get("source"),
                 "anatomy": data.get("anatomy") is True,
+                "reconstruction": data["reconstruction"].get("method")
+                if isinstance(data.get("reconstruction"), dict)
+                else None,
             }
             for folder, data in _entries(self.results, METRICS)
             if data.get("source") in ("Pose2Sim", "simulated" if self.simulated else "usb")
