@@ -4,7 +4,24 @@ Windows 单人四机位动捕。采集时查看视频，停止录制后在本机
 
 桌面版使用 Tauri 2 和 WebView2，Python Sidecar 承担采集调度、标定、推理和三维解算。原生应用通过私有管道管理本机服务，退出时统一释放设备。主窗口意外终止时，Windows 作业对象会一并回收 Sidecar 和所属采集进程。
 
-## 在这台电脑上启动
+## Windows 11 x64 安装
+
+从 [v0.3.0 发行页](https://github.com/Weber-5/motionCapture/releases/tag/v0.3.0) 选择一个版本。安装程序包含桌面窗口、Python 环境、视频处理库、USB 采集器和 WebView2 离线安装程序。无需安装 Python、Blender 或 Visual Studio。安装包未签名，下载后请用发行页的 `SHA256SUMS.txt` 核对文件。
+
+| 电脑 | 安装程序 | 首次准备 |
+| --- | --- | --- |
+| Windows 11 x64，使用处理器解析 | [CPU 版](https://github.com/Weber-5/motionCapture/releases/download/v0.3.0/MotionCapture-0.3.0-Windows-x64-CPU-setup.exe) | 安装后可直接预览、标定和录制。解析需基础模型 |
+| 支持 CUDA 12 的 NVIDIA 显卡 | [NVIDIA 版](https://github.com/Weber-5/motionCapture/releases/download/v0.3.0/MotionCapture-0.3.0-Windows-x64-NVIDIA-setup.exe) | 可选 CPU。在「环境与模型」准备 GPU 运行库后选择 CUDA 并自检 |
+
+1. 从开始菜单打开 **MotionCapture (Simulation)** 体验四台虚拟相机，或打开 **MotionCapture** 选择真实来源。只有连接预览后才会打开指定相机。
+2. 在 **设置 → 数据目录与归档** 选择实验数据盘，然后在 **环境与模型** 准备基础模型。可选解剖模型和公开样例。支持联网下载和离线导入。应用会核对文件摘要，需联网的操作由用户启动。
+3. 选择推理后端和 133 或 168 点，点击 **运行自检**。通过后用「解析已缓存的公开样例」检查回放与导出，再开始自己的实验。
+
+[安装、离线准备和升级](docs/windows.md) · [版本记录](CHANGELOG.md) · [待验实机步骤](docs/field-checklist.md) · [构建说明](desktop/README.md)
+
+本软件使用 LGPL 2.1 或更高版本许可的 [FFmpeg 动态库](https://ffmpeg.org/)，[对应源码和重建脚本](https://github.com/Weber-5/motionCapture/releases/download/v0.3.0/MotionCapture-0.3.0-video-sources.zip)随版本提供。自有代码采用 [MIT](LICENSE)。详见[第三方许可与模型来源](THIRD_PARTY.md)。
+
+## 源码版启动
 
 | 想做什么 | 打开 |
 | --- | --- |
@@ -77,7 +94,7 @@ uv sync --locked --python 3.12 --extra cuda
 
 归档目标必须位于当前数据目录之外，建议选另一块磁盘。可以选择整个目录的已完成数据，或单个试次及可通过录像摘要关联的原始标定、对时记录与解析结果。旧版结果没有录像摘要，请选整库。归档会检查目标空间，复制后逐文件回读 SHA-256，全部一致才发布新的 `MotionCapture-时间` 文件夹和 `archive.json`。取消不会删除原始数据。要恢复工作，请先保留备份，复制归档到工作盘，切换至副本目录。归档包含个人录像、运动数据和本地相机信息，请勿公开或放入版本库。
 
-真实与模拟的应用目录分别为 `.local/studio/` 和 `.local/studio-simulated/`。动作片段在 `captures/`，标定文件在 `calibration/`，每次解析写入新的 `results/` 子目录。未通过校验的录像没有完成清单，禁止手工将其改成成功状态。保留原始目录用于排查。外部手机视频可用 `calibrate` 和 `solve --events` 或 `solve --synced`。工作区录制的片段使用 `calibrate-usb`、`sync`，解析时从 `solve --host-time`、`--led` 和 `--events` 中择一。查看 `python -m motioncapture --help` 获取命令。
+桌面版默认数据位于 `%LOCALAPPDATA%\Weber5\MotionCapture\.local`，源码版默认位于项目的 `.local`。真实与模拟目录分别为 `studio/` 和 `studio-simulated/`。片段在 `captures/`，标定文件在 `calibration/`，每次解析写入新的 `results/` 子目录。校验失败的录像没有成功清单，保留原始目录用于排查。外部手机视频可用 `calibrate` 和 `solve --events` 或 `solve --synced`。工作区录制的片段使用 `calibrate-usb`、`sync`，解析时从 `solve --motion-sync`、`--host-time`、`--led` 和 `--events` 中择一。查看 `python -m motioncapture --help` 获取命令。
 
 | 文件 | 内容 |
 | --- | --- |
