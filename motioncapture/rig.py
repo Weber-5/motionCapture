@@ -362,7 +362,18 @@ class Rig:
             view.pending = (key, value, revision, time.monotonic())
             view.check_readback()
 
-    def start(self, path, stage, *, rois=None, trial=None, rig_sha256=None, lens_square_mm=45):
+    def start(
+        self,
+        path,
+        stage,
+        *,
+        rois=None,
+        trial=None,
+        rig_sha256=None,
+        lens_square_mm=45,
+        background=None,
+        preflight=None,
+    ):
         with self.lock:
             state = self.status()
             for slot, view in state["views"].items():
@@ -386,6 +397,8 @@ class Rig:
                 trial=trial,
                 rig_sha256=rig_sha256,
                 lens_square_mm=lens_square_mm if stage == "intrinsics" else None,
+                background=background,
+                preflight=preflight,
             )
             self.clip = clip.__enter__()
             self.started_ns = time.perf_counter_ns()

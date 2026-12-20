@@ -100,6 +100,7 @@ class Station:
                 "exports": self.library.exports,
                 "result": self.result,
                 "motion_rig": self.motion_rig,
+                "motion_placement": self.motion.get("placement") if self.motion else None,
                 "completed": self.completed.copy(),
                 "job": self.job.copy() if self.job else None,
                 "calibration": self.calibration.status(),
@@ -131,7 +132,7 @@ class Station:
         self.thread = threading.Thread(target=run, name=kind)
         self.thread.start()
 
-    def _start(self, stage, trial, square_mm, use_led=False):
+    def _start(self, stage, trial, square_mm, use_led=False, confirmed=False):
         if not isinstance(trial, str) or len(trial) > 50:
             raise ValueError("试次名称最多 50 字")
         trial = trial.strip() or "动作"
@@ -146,13 +147,18 @@ class Station:
             raise ValueError("请选择无 LED 或 LED 闪光对时。")
         if stage == "motion" and use_led and set(self.rois) != set(NAMES):
             raise ValueError("请选择四路 LED 位置，或切换到无 LED 模式。")
+        preflight = (
+            self.calibration.check_placement(self.rig, confirmed=confirmed) if profile else None
+        )
         self.rig.start(
             self.takes / directory,
             stage,
             trial=trial,
             rois=self.rois.copy() if stage == "motion" and use_led else None,
-            rig_sha256=fingerprint(profile) if profile else None,
+            rig_sha256=self.calibration.digest if profile else None,
             lens_square_mm=square_mm,
+            background=self.calibration.background if profile else None,
+            preflight=preflight,
         )
         if stage == "motion":
             self.motion = self.review = None
@@ -184,6 +190,9 @@ class Station:
             if clip.stage == "motion":
                 self.motion = info
                 self.review = fit
+                if info.get("placement", {}).get("state") == "moved":
+                    self.notice = "原片已保存。" + info["placement"]["message"]
+                    self.calibration.placement = info["placement"]
                 self.library.refresh()
             else:
                 self.calibration.accept(clip.stage, fit)
@@ -256,6 +265,8 @@ class Station:
         if not demo:
             root = self.motion_root()
             profile = self.motion_rig
+            if self.motion.get("placement", {}).get("state") == "moved":
+                raise ValueError("本次录像的机位已偏移，原片保留。请重新标定后录制。")
             if not self.review or not self.review["timing"]:
                 raise ValueError("录像尚未对时。请先打开对时复核，选择电脑时间或逐帧指定事件。")
             if profile not in self.calibration.saved:
@@ -435,6 +446,7 @@ class Station:
                     message.get("trial", ""),
                     message.get("square_mm"),
                     message.get("use_led", False),
+                    message.get("placement_confirmed") is True,
                 )
             elif op == "scene":
                 if message.get("stage") not in ("intrinsics", "floor", "motion"):
@@ -442,9 +454,14 @@ class Station:
                 self.rig.scene(message["stage"])
             elif op == "save-rig":
                 self.calibration.save(self.rig)
+                self.calibration.check_placement(self.rig)
                 self.notice = ""
             elif op == "use-rig":
                 self.calibration.restore(message.get("name"), self.rig)
+                self.calibration.check_placement(self.rig)
+                self.notice = ""
+            elif op == "check-placement":
+                self.calibration.check_placement(self.rig)
                 self.notice = ""
             elif op == "stop":
                 self._stop()

@@ -11,6 +11,7 @@ import numpy as np
 
 from .geometry import Camera
 from .layout import FPS, MODEL, NAMES, SIZE, plan
+from .placement import build_references
 from .recording import INCOMPLETE, MANIFEST, load_clip
 from .video import frames
 
@@ -380,6 +381,8 @@ def load_motion_rig(path, root):
             raise ValueError("USB recording incomplete or missing its capture manifest")
         return _cameras(data), None
     info = load_clip(root, "motion")
+    if info.get("placement", {}).get("state") == "moved":
+        raise ValueError("录像中机位发生偏移，不能使用原标定解析。请复核支架并重新标定后录制。")
     if info.get("rig_sha256") and sha256(path.read_bytes()).hexdigest() != info["rig_sha256"]:
         raise ValueError("录像与标定文件不对应，请选择该次录制使用的原标定。")
     cameras, _ = load_usb_rig(path, info)
@@ -434,6 +437,7 @@ def fit_usb_floor(lenses, floor, square_mm):
     return cameras, {
         **lenses.metadata,
         "floor_square_mm": square_mm,
+        "background": build_references(floor, info),
         "reports": scores,
         "coordinates": "X_camera = R X_world + t; origin = board centre; +X right, +Y top, +Z up",
     }

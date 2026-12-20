@@ -254,6 +254,8 @@ class Clip:
         trial=None,
         rig_sha256=None,
         lens_square_mm=None,
+        background=None,
+        preflight=None,
     ):
         if stage not in STAGES:
             raise ValueError("Unknown recording stage")
@@ -284,6 +286,9 @@ class Clip:
         self.error = None
         self.lens_square_mm = lens_square_mm
         self.sweep = None
+        self.background = background
+        if preflight is not None:
+            self.info["preflight"] = preflight
         if any(m.get("source") == "rng-lens" for m in modes.values()):
             self.info["source_clock"] = "per camera"
             self.info["source_clocks"] = {
@@ -370,6 +375,16 @@ class Clip:
                 raise self.error
             self.info["streams"] = {n: w.report() for n, w in self.writers.items()}
             _verify(self.root, self.info, decode=True)
+            if self.stage == "motion" and self.background is not None:
+                from .placement import check_recording
+
+                try:
+                    self.info["placement"] = check_recording(self.root, self.info, self.background)
+                except Exception:  # noqa: BLE001 - protect an already verified recording
+                    self.info["placement"] = {
+                        "state": "unknown",
+                        "message": "背景复核失败，请人工核对机位与原片。",
+                    }
             if self.sweep:
                 # Derived observations are disposable. Their loss cannot invalidate a take.
                 with suppress(OSError, ValueError, TypeError):

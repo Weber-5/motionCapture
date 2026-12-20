@@ -7,6 +7,7 @@ An operator generates the lens and floor targets and estimates a metric rig from
 - `board-standard` checks the default lens and floor outputs and a custom destination.
 - `calibrate-4` reads known camera sweeps and one stationary common floor target.
 - `calibration-reject` refuses duplicate camera folders or changed USB bindings.
+- `test_placement.py` checks fixed background vs foreground, shifted/obscured views, the preflight lock, preservation of suspect takes and refusal before reconstruction. `test_sweep.py` covers sampled detections and stale or partial caches.
 
 ## How to get to it (user POV)
 

@@ -2,6 +2,7 @@
 
 import math
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 
 from .calibration import (
@@ -13,6 +14,7 @@ from .calibration import (
     save_rig,
 )
 from .layout import NAMES
+from .placement import compare, summarize
 
 
 class SetupRig:
@@ -25,6 +27,8 @@ class SetupRig:
         self.lenses = None
         self.candidate = None
         self.path = None
+        self.digest = None
+        self.placement = None
         self.squares = {"intrinsics": 45, "floor": 90}
 
     @property
@@ -49,6 +53,7 @@ class SetupRig:
             "squares": self.squares.copy(),
             "saved": self.saved,
             "active": self.path.name if self.path else None,
+            "placement": self.placement if self.path else None,
         }
 
     def begin(self, stage, square_mm, rig):
@@ -63,6 +68,8 @@ class SetupRig:
         else:
             raise ValueError("未知标定步骤")
         self.path = self.candidate = None
+        self.digest = None
+        self.placement = None
         self.squares[stage] = square_mm
 
     def compute(self, clip, *, progress=None):
@@ -88,17 +95,49 @@ class SetupRig:
         save_rig(pending, cameras, usb=usb)
         load_usb_rig(pending, rig.identity())
         pending.rename(path)
+        self.digest = sha256(path.read_bytes()).hexdigest()
         self.path = path
+        self.placement = None
 
     def restore(self, name, rig):
         if name not in self.saved:
             raise ValueError("未找到本机标定文件")
         path = self.root / name
+        digest = sha256(path.read_bytes()).hexdigest()
         cameras, usb = load_usb_rig(path, rig.identity())
         self.lenses = reuse_lenses(cameras, usb)
         self.candidate = (cameras, usb)
         self.path = path
+        self.digest = digest
+        self.placement = None
         self.squares = {"intrinsics": usb["lens_square_mm"], "floor": usb["floor_square_mm"]}
+
+    @property
+    def background(self):
+        if self.path is None or self.candidate[1]["simulated"]:
+            return None
+        references = self.candidate[1].get("background")
+        return references if isinstance(references, dict) else {}
+
+    def check_placement(self, rig, *, confirmed=None):
+        if self.path is None:
+            return None
+        if not self.path.is_file() or sha256(self.path.read_bytes()).hexdigest() != self.digest:
+            raise ValueError("已载入的标定文件发生变化，请重新载入并检查")
+        require_same_rig(self.candidate[1], rig.identity())
+        refs = self.background
+        if refs is None:
+            return None
+        views = {n: compare(refs.get(n), rig.latest(n)[0]) for n in NAMES}
+        self.placement = summarize(views)
+        if confirmed is not None:
+            if self.placement["state"] == "moved":
+                raise ValueError(self.placement["message"])
+            if self.placement["state"] == "unknown":
+                if confirmed is not True:
+                    raise ValueError(self.placement["message"] + " 请人工核实后再开始录制。")
+                self.placement["operator_confirmed"] = True
+        return self.placement
 
     def parameters(self, name):
         return self.lenses.lenses[name].parameters if self.lenses else None

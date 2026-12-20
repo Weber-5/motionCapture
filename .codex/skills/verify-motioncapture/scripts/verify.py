@@ -33,6 +33,7 @@ TESTS = {
     "04": [
         "test_usb_calibration.py",
         "test_sweep.py",
+        "test_placement.py",
         "test_pipeline.py::test_floor_coherent_units_and_world_axes",
         "test_pipeline.py::test_targets_and_help",
     ],

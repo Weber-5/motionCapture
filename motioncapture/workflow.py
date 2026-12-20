@@ -256,6 +256,7 @@ def process(
         "flip": flip,
         "anatomy": anatomy,
         "calibration": inputs.calibration,
+        "placement": inputs.info.get("placement") if inputs.info else None,
         "input_frames": {tr.camera.name: len(tr.time) for tr in tracks},
         "input_check_s": round(start_processing - started, 3),
         "model_setup_s": round(start - start_processing, 3),

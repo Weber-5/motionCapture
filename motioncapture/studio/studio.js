@@ -42,10 +42,14 @@ function showNotice() {
   const still = Object.entries(state?.views || {})
     .filter(([, v]) => v.unchanged)
     .map(([name]) => name);
+  const scene = state?.calibration?.placement;
+  const recorded = state?.motion_placement;
   const notice =
     error ||
     state?.failure ||
     state?.notice ||
+    (page !== "playback" && state?.ready && scene && scene.state !== "stable" ? scene.message : "") ||
+    (page === "record" && recorded && recorded.state !== "stable" ? "本次录像 · " + recorded.message : "") ||
     (still.length
       ? still.join("、") + " 画面未更新。请检查手机连接并在镜头前挥手确认。"
       : "");
@@ -428,6 +432,7 @@ $("board-record").onclick = () => {
   });
 };
 $("save-rig").onclick = () => act("save-rig");
+$("check-placement").onclick = () => act("check-placement");
 $("use-rig").onclick = async () => {
   if (!confirm("请逐一遮挡镜头核对机位。支架移动后须重拍地面，镜头或工作模式变化须重拍内参。确定载入？"))
     return;
@@ -445,6 +450,12 @@ function showQuality() {
     rows.append(row);
   };
   add("镜头 RMS", report.intrinsics_rms_px.toFixed(3) + " px");
+  const check = state.calibration.placement?.views[selected];
+  if (check) {
+    add("背景复核", { stable: "未见明显位移", unknown: "待确认", moved: "可能已移动" }[check.state]);
+    if (check.matches) add("匹配点 / 位移中位数", check.matches + " 个 · " + check.median_px + " px");
+    if (check.reason) rows.append(make("p", check.reason, "warning"));
+  }
   if (step === "intrinsics") {
     add("最终拟合视图", report.views);
     add("最终倾角跨度", report.tilt_span_deg + "°");
@@ -479,8 +490,13 @@ function calibrationPanel(info) {
   }
   $("reuse").hidden = !cal.saved.length;
   $("use-rig").disabled = !ready || busy;
-  $("calibrated").textContent = activeRig ? "已标定" : "未标定";
-  $("calibrated").classList.toggle("ok", !!activeRig);
+  const placement = cal.placement;
+  const warning = placement && placement.state !== "stable";
+  $("calibrated").textContent = !activeRig ? "未标定" : warning ?
+    (placement.state === "moved" ? "标定失配" : "待复核") : "已标定";
+  $("calibrated").classList.toggle("ok", !!activeRig && !warning);
+  $("check-placement").hidden = !placement || !ready || busy || page === "playback";
+  $("check-placement").title = placement?.message || "";
   $("step-intrinsics").classList.toggle("done", cal.lens);
   $("step-floor").classList.toggle("done", !!activeRig);
   for (const s of ["connect", "intrinsics", "floor"]) {
@@ -571,7 +587,7 @@ function recordPanel(info) {
     ),
   ];
   $("record-mode").textContent = modes.join(" / ") || "等待相机回读";
-  $("record").disabled = !running && (!ready || !capacity.enough || !!job);
+  $("record").disabled = !running && (!ready || !capacity.enough || !!job || info.calibration.placement?.state === "moved");
   $("record").classList.toggle("recording", running);
   document.body.classList.toggle("recording", running);
   $("record").querySelector("b").textContent = running ? "停止录制" : "开始录制";
@@ -592,7 +608,15 @@ function recordPanel(info) {
 }
 $("record").onclick = async () => {
   if (state.recording) await act("stop");
-  else await act("start", { stage: "motion", trial: $("trial").value, use_led: $("sync-mode").value === "led" });
+  else {
+    const scene = state.calibration.placement;
+    const confirmPlacement = scene?.state === "unknown";
+    if (confirmPlacement && !confirm(scene.message + " 已人工确认支架、机位和焦距均未改变，继续录制？")) return;
+    await act("start", {
+      stage: "motion", trial: $("trial").value, use_led: $("sync-mode").value === "led",
+      placement_confirmed: confirmPlacement,
+    });
+  }
 };
 $("cancel-take").onclick = async () => {
   if (!confirm("取消将释放全部摄像头，未完成片段仅保留在本地。确定取消？")) return;
@@ -605,6 +629,7 @@ $("inspect").onclick = () => {
   const take = state.completed.motion;
   const list = $("stream-list");
   list.replaceChildren(make("p", take.trial + " · " + take.id));
+  if (state.motion_placement) list.append(make("p", state.motion_placement.message));
   for (const name of slots) {
     const s = take.streams[name];
     list.append(

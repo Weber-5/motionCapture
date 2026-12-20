@@ -11,7 +11,8 @@ function analysisPanel(info) {
   $("history").disabled = busy;
   $("demo").disabled = busy;
   $("solve").hidden = busy || !current;
-  $("solve").disabled = !info.sync?.timing || !info.motion_rig || !info.capacity.enough;
+  $("solve").disabled = !info.sync?.timing || !info.motion_rig || !info.capacity.enough ||
+    info.motion_placement?.state === "moved";
   $("cancel-solve").hidden = info.job?.kind !== "solve";
   $("summary").hidden = !result || busy;
   $("view-result").hidden = !result || busy;
@@ -84,6 +85,7 @@ $("summary").onclick = () => {
     out.append(row);
   };
   add("实际后端", m.provider);
+  if (m.placement) out.append(make("p", m.placement.message, m.placement.state === "stable" ? "" : "warning"));
   if(m.timing_method==="host") add("对时方式","电脑收帧时间 · 未独立验证");
   if (m.motion_sync) {
     const sync = m.motion_sync;
