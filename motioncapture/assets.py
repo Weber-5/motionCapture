@@ -2,9 +2,9 @@
 
 from hashlib import file_digest
 from pathlib import Path
-from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
+from uuid import uuid4
 from zipfile import ZipFile
 
 import numpy as np
@@ -35,6 +35,10 @@ MODELS = {
     ),
 }
 ANATOMY_SHA = "2fba1d2175ab9fb5d8bfd679b65f52f7e8d1a314f5c69c78661b075ab1b2a238"
+ANATOMY_URL = (
+    "https://huggingface.co/qtpose/synthpose-base-52-onnx/resolve/"
+    "0f2f66f49c32dc01df40e41d1e0374a5039a4dd5/synthpose_base_52.onnx"
+)
 
 
 def _verify(path, expected):
@@ -55,7 +59,7 @@ def checked_models(anatomy=False):
         except (OSError, ValueError) as exc:
             extra = " --anatomy" if anatomy else ""
             raise ValueError(
-                f"{file} 缺失或校验失败。请保留异常文件并移至缓存外，运行 python -m motioncapture fetch{extra}"
+                f"{file} 缺失或校验失败。请在设置中管理模型，或移走异常文件后运行 python -m motioncapture fetch{extra}"
             ) from exc
     return {labels[k]: {"filename": k, "sha256": v} for k, v in expected.items()}
 
@@ -70,25 +74,55 @@ def checked_demo():
             ) from exc
 
 
-def _fetch(url, dest, digest, *, model_hash=None):
+def transfer(source, stream, progress=None, *, limit=1024**3):
+    copied = 0
+    while block := source.read(1024**2):
+        copied += len(block)
+        if copied > limit:
+            raise ValueError("下载内容超过预期大小")
+        stream.write(block)
+        if progress:
+            progress(copied)
+
+
+def install_verified(source, dest):
+    """Publish only after validation, preserving any invalid prior copy for inspection."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    backup = None
     if dest.exists():
-        _verify(dest, model_hash or digest)
-        return
+        backup = dest.with_name(dest.name + ".invalid-" + uuid4().hex[:12])
+        dest.rename(backup)
+    try:
+        source.rename(dest)
+    except OSError:
+        if backup is not None and not dest.exists():
+            backup.rename(dest)
+        raise
+
+
+def _fetch(url, dest, digest, *, model_hash=None, progress=None, repair=False):
+    if dest.exists():
+        try:
+            _verify(dest, model_hash or digest)
+            return
+        except ValueError:
+            if not repair:
+                raise
     dest.parent.mkdir(parents=True, exist_ok=True)
     print(f"Fetching {dest} ...", flush=True)
     with TemporaryDirectory(dir=dest.parent) as tmp:
         file = Path(tmp) / "download"
         with urlopen(url, timeout=120) as response, file.open("wb") as stream:
-            copyfileobj(response, stream)
+            transfer(response, stream, progress)
         _verify(file, digest)
         if model_hash is not None:
             with ZipFile(file) as archive:
                 (member,) = [name for name in archive.namelist() if name.endswith(".onnx")]
                 file = Path(tmp) / "verified.onnx"
                 with archive.open(member) as source, file.open("wb") as target:
-                    copyfileobj(source, target)
+                    transfer(source, target, progress)
             _verify(file, model_hash)
-        file.replace(dest)
+        install_verified(file, dest)
 
 
 def fetch(include_demo=False, anatomy=False):
@@ -102,8 +136,7 @@ def fetch(include_demo=False, anatomy=False):
     if anatomy:
         # Independently published ONNX conversion of Stanford MIMI's ViTPose-Base.
         _fetch(
-            "https://huggingface.co/qtpose/synthpose-base-52-onnx/resolve/"
-            "0f2f66f49c32dc01df40e41d1e0374a5039a4dd5/synthpose_base_52.onnx",
+            ANATOMY_URL,
             MODEL_DIR / "synthpose.onnx",
             ANATOMY_SHA,
         )

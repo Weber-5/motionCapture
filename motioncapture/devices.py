@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 from dataclasses import dataclass
 from fractions import Fraction
 from hashlib import sha256
@@ -10,7 +11,11 @@ from tempfile import NamedTemporaryFile
 
 from .layout import FPS, MODEL, NAMES, POSITIONS, SIZE
 
-EXE = Path(__file__).resolve().parents[1] / ".local" / "native" / "uvc.exe"
+EXE = (
+    Path(sys._MEIPASS) / "native" / "uvc.exe"
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parents[1] / ".local" / "native" / "uvc.exe"
+)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STANDARD_MODE = {"format": "MJPEG", "size": list(SIZE), "rate": [FPS, 1]}
 

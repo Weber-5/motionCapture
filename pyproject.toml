@@ -1,6 +1,6 @@
 [project]
 name = "motioncapture"
-version = "0.1.0"
+version = "0.3.0"
 description = "Making high-precision, markerless motion capture more accessible by combining machine learning with everyday smartphones and multi-view geometry."
 requires-python = ">=3.11,<3.13"
 dependencies = [

@@ -91,6 +91,12 @@ _STD = np.array([58.395, 57.12, 57.375], dtype=np.float32)
 
 
 def _cuda_on_windows():
+    if getattr(sys, "frozen", False):
+        from .cuda_runtime import checked_directory
+
+        directory = checked_directory()
+        os.environ["PATH"] = str(directory) + os.pathsep + os.environ.get("PATH", "")
+        return [os.add_dll_directory(str(directory))]
     # Process-local only. The CUDA 12 toolkit supplies cudart and cuFFT.
     root = Path(sys.prefix) / "Lib" / "site-packages" / "nvidia"
     paths = [root / lib / "bin" for lib in ("cudnn", "cublas")]

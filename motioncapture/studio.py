@@ -13,6 +13,7 @@ from tempfile import TemporaryFile
 from time import perf_counter
 from urllib.parse import parse_qs, urlsplit
 
+from . import runtime
 from .calibration import board_outline, board_svg
 from .devices import inventory, read_bindings, save_bindings
 from .layout import NAMES
@@ -36,6 +37,7 @@ STATIC = {
     "/analysis.js": ("analysis.js", "text/javascript; charset=utf-8"),
     "/playback.js": ("playback.js", "text/javascript; charset=utf-8"),
     "/storage.js": ("storage.js", "text/javascript; charset=utf-8"),
+    "/runtime.js": ("runtime.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -46,6 +48,7 @@ class Station:
         self.storage = DataRoots(root, simulate)
         self.root = self.storage.default if self.storage.error else self.storage.requested
         self.last_archive = None
+        self.runtime = runtime.inventory()
         self.rig = Rig(simulate=simulate)
         self.lock = threading.RLock()
         self.devices = []
@@ -113,6 +116,7 @@ class Station:
                 "capacity": capacity,
                 "storage": directory,
                 "last_archive": self.last_archive,
+                "runtime": self.runtime,
                 "current": self.current,
                 "rois": self.rois.copy(),
                 "sync": self.review,
@@ -159,6 +163,42 @@ class Station:
             "archive",
             "归档本地数据",
             lambda: archive(self.library, self.calibration, directory, selected, progress),
+            done,
+        )
+
+    def _components(self, message):
+        operation = message.get("operation")
+        group = message.get("group")
+        device = message.get("device", "cpu")
+        directory = message.get("directory")
+        anatomy = message.get("anatomy") is True
+        if operation not in ("verify", "prepare") or device not in ("cpu", "cuda"):
+            raise ValueError("请选择组件或推理设备")
+        if operation == "prepare":
+            if not isinstance(group, str) or group not in self.runtime["modules"]:
+                raise ValueError("该组件不适用于当前版本")
+            if directory is None and message.get("download") is not True:
+                raise ValueError("请明确选择下载或离线导入")
+        self.cancel.clear()
+
+        def progress(label):
+            if self.cancel.is_set():
+                raise Cancelled("已取消准备组件，已校验文件保留。")
+            with self.lock:
+                self.job["label"] = label
+
+        def done(report):
+            self.runtime = report
+            self.notice = (
+                "组件准备完成，已核对文件。"
+                if operation == "prepare"
+                else "环境自检完成，请查看下方结果。"
+            )
+
+        self._run_job(
+            "components",
+            "运行环境与模型",
+            lambda: runtime.manage(operation, group, directory, device, anatomy, progress),
             done,
         )
 
@@ -430,7 +470,14 @@ class Station:
     def action(self, message):
         with self.lock:
             op = message.get("op")
-            if self.job and op not in ("theme", "exit", "leave", "cancel-solve", "cancel-archive"):
+            if self.job and op not in (
+                "theme",
+                "exit",
+                "leave",
+                "cancel-solve",
+                "cancel-archive",
+                "cancel-components",
+            ):
                 raise ValueError("请等待当前任务完成")
             if self.rig.clip and op not in (
                 "theme",
@@ -457,7 +504,14 @@ class Station:
                 and not self.storage.available()
             ):
                 raise ValueError("数据盘不可用，请检查设置中的数据目录。")
-            if op == "set-storage":
+            if op == "components":
+                self._components(message)
+            elif op == "cancel-components":
+                if not self.job or self.job["kind"] != "components":
+                    raise ValueError("没有正在准备的组件")
+                self.cancel.set()
+                self.job["label"] = "正在取消，请等待当前文件停止读取"
+            elif op == "set-storage":
                 self._switch_storage(message.get("directory", ""))
             elif op == "archive":
                 self._archive(message.get("directory"), message.get("name"))

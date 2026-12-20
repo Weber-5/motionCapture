@@ -1,0 +1,140 @@
+[
+  {
+    "name": "nvidia-cufft-cu12",
+    "version": "11.3.0.4",
+    "filename": "nvidia_cufft_cu12-11.3.0.4-py3-none-win_amd64.whl",
+    "size": 199356881,
+    "sha256": "6048ebddfb90d09d2707efb1fd78d4e3a77cb3ae4dc60e19aab6be0ece2ae464",
+    "url": "https://files.pythonhosted.org/packages/b4/38/36fd800cec8f6e89b7c1576edaaf8076e69ec631644cdbc1b5f2e2b5a9df/nvidia_cufft_cu12-11.3.0.4-py3-none-win_amd64.whl",
+    "files": {
+      "nvidia/cufft/bin/cufft64_11.dll": {
+        "bytes": 277351424,
+        "sha256": "cf3fdfe46470f694f9a1a6895ea2deb57d49059d08acfe5e12769ab3fcdc5320"
+      },
+      "nvidia/cufft/bin/cufftw64_11.dll": {
+        "bytes": 163328,
+        "sha256": "07a6b785dbc1e3da5405a36599528f9ab7498ab4cd345a396d90aa0e4216a0c7"
+      },
+      "nvidia_cufft_cu12-11.3.0.4.dist-info/License.txt": {
+        "bytes": 59262,
+        "sha256": "ad6f5853fba0ca0d159d0f58d49ae49830c2f8c93f7a92648b9ce90adb4c6ccd"
+      }
+    }
+  },
+  {
+    "name": "nvidia-cuda-runtime-cu12",
+    "version": "12.6.77",
+    "filename": "nvidia_cuda_runtime_cu12-12.6.77-py3-none-win_amd64.whl",
+    "size": 891773,
+    "sha256": "86c58044c824bf3c173c49a2dbc7a6c8b53cb4e4dca50068be0bf64e9dab3f7f",
+    "url": "https://files.pythonhosted.org/packages/fa/76/4c80fa138333cc975743fd0687a745fccb30d167f906f13c1c7f9a85e5ea/nvidia_cuda_runtime_cu12-12.6.77-py3-none-win_amd64.whl",
+    "files": {
+      "nvidia/cuda_runtime/bin/cudart64_12.dll": {
+        "bytes": 556544,
+        "sha256": "d954ca542b3b6bcf03cc2b798a7d00051501cf734ca751050e986af505cf9dad"
+      },
+      "nvidia_cuda_runtime_cu12-12.6.77.dist-info/License.txt": {
+        "bytes": 59262,
+        "sha256": "ad6f5853fba0ca0d159d0f58d49ae49830c2f8c93f7a92648b9ce90adb4c6ccd"
+      }
+    }
+  },
+  {
+    "name": "nvidia-cuda-nvrtc-cu12",
+    "version": "12.6.85",
+    "filename": "nvidia_cuda_nvrtc_cu12-12.6.85-py3-none-win_amd64.whl",
+    "size": 39026436,
+    "sha256": "a419e2c95e75b88b602f8bb66f82a6c5651e8475a509841c958486b1b71510bf",
+    "url": "https://files.pythonhosted.org/packages/0c/f7/472414aee887d626373d0b2140a59ac4308e3eaed815060e5410fc83305a/nvidia_cuda_nvrtc_cu12-12.6.85-py3-none-win_amd64.whl",
+    "files": {
+      "nvidia/cuda_nvrtc/bin/nvrtc-builtins64_126.dll": {
+        "bytes": 5345792,
+        "sha256": "49b2d9298a97425f32bd74767ed784d702c2831a132459e254b49144ecf23c02"
+      },
+      "nvidia/cuda_nvrtc/bin/nvrtc64_120_0.alt.dll": {
+        "bytes": 45926912,
+        "sha256": "aeec38166605a19898caaf238ba9afeccaa7954760f324362be7f052aa3da0d6"
+      },
+      "nvidia/cuda_nvrtc/bin/nvrtc64_120_0.dll": {
+        "bytes": 45865984,
+        "sha256": "01700cdf0f7f566439260201a8b7ee57f914b56f639770f83feb0d1f2a078567"
+      },
+      "nvidia_cuda_nvrtc_cu12-12.6.85.dist-info/License.txt": {
+        "bytes": 59262,
+        "sha256": "ad6f5853fba0ca0d159d0f58d49ae49830c2f8c93f7a92648b9ce90adb4c6ccd"
+      }
+    }
+  },
+  {
+    "name": "nvidia-cublas-cu12",
+    "version": "12.6.4.1",
+    "filename": "nvidia_cublas_cu12-12.6.4.1-py3-none-win_amd64.whl",
+    "size": 434535301,
+    "sha256": "9e4fa264f4d8a4eb0cdbd34beadc029f453b3bafae02401e999cf3d5a5af75f8",
+    "url": "https://files.pythonhosted.org/packages/84/f7/985e9bdbe3e0ac9298fcc8cfa51a392862a46a0ffaccbbd56939b62a9c83/nvidia_cublas_cu12-12.6.4.1-py3-none-win_amd64.whl",
+    "files": {
+      "nvidia/cublas/bin/cublas64_12.dll": {
+        "bytes": 104883712,
+        "sha256": "01d8172b25d8e2d2cb6a276e76e719f5908c6124f484c8c8ca310fbe7b6634f3"
+      },
+      "nvidia/cublas/bin/cublasLt64_12.dll": {
+        "bytes": 531812352,
+        "sha256": "0d59d264782cec2782b9ac72483e53c9ba485a9d3a1e19b34071a17b8152102e"
+      },
+      "nvidia/cublas/bin/nvblas64_12.dll": {
+        "bytes": 331776,
+        "sha256": "73456c112c896de801cada356312114ab301bbe7370f8a0208789c58875a7f64"
+      },
+      "nvidia_cublas_cu12-12.6.4.1.dist-info/License.txt": {
+        "bytes": 59262,
+        "sha256": "ad6f5853fba0ca0d159d0f58d49ae49830c2f8c93f7a92648b9ce90adb4c6ccd"
+      }
+    }
+  },
+  {
+    "name": "nvidia-cudnn-cu12",
+    "version": "9.5.1.17",
+    "filename": "nvidia_cudnn_cu12-9.5.1.17-py3-none-win_amd64.whl",
+    "size": 565440743,
+    "sha256": "d7af0f8a4f3b4b9dbb3122f2ef553b45694ed9c384d5a75bab197b8eefb79ab8",
+    "url": "https://files.pythonhosted.org/packages/b6/b2/3f60d15f037fa5419d9d7f788b100ef33ea913ae5315c87ca6d6fa606c35/nvidia_cudnn_cu12-9.5.1.17-py3-none-win_amd64.whl",
+    "files": {
+      "nvidia/cudnn/bin/cudnn64_9.dll": {
+        "bytes": 265784,
+        "sha256": "74e75e305215729e6d729cea076e3355fa4325e2c58cc754995deb9af39bde03"
+      },
+      "nvidia/cudnn/bin/cudnn_adv64_9.dll": {
+        "bytes": 243946040,
+        "sha256": "a7b164ca30da6402cb631d50ac064de486570f2097dce006eee2a5fb9af115b3"
+      },
+      "nvidia/cudnn/bin/cudnn_cnn64_9.dll": {
+        "bytes": 4002344,
+        "sha256": "e3d5d35dbf36a0a5f17276184aa5eda16accb4c9d592ae43920a9b61c8d255e7"
+      },
+      "nvidia/cudnn/bin/cudnn_engines_precompiled64_9.dll": {
+        "bytes": 425201704,
+        "sha256": "4f35c4e410a073bd2c907a20d4466f1266c7379938efb945d76143048b04e0ca"
+      },
+      "nvidia/cudnn/bin/cudnn_engines_runtime_compiled64_9.dll": {
+        "bytes": 18103864,
+        "sha256": "91d8d2cbef9998fb5ea783c3a329a44f05189315972d56182461d4ef8463a6ca"
+      },
+      "nvidia/cudnn/bin/cudnn_graph64_9.dll": {
+        "bytes": 2102824,
+        "sha256": "d09796da7e240c463aab0e05cc70ba2a34debc790f9f0ad3b6a4c867dbcd3d3c"
+      },
+      "nvidia/cudnn/bin/cudnn_heuristic64_9.dll": {
+        "bytes": 48084520,
+        "sha256": "015608df93c01789765d3a79908e2b2aece09260b6c2e77758a4a0b83fc846d4"
+      },
+      "nvidia/cudnn/bin/cudnn_ops64_9.dll": {
+        "bytes": 107492904,
+        "sha256": "8c2c39120cc20ecf23559963b94c5e259f49c3b97db4dce43b1bf401337f75d9"
+      },
+      "nvidia_cudnn_cu12-9.5.1.17.dist-info/License.txt": {
+        "bytes": 18174,
+        "sha256": "49cf79bdb35734b52fe6203013b3bd759f81e998cd32aa2c65c51db9a88c61d2"
+      }
+    }
+  }
+]

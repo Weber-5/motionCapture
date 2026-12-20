@@ -64,6 +64,7 @@ function fail(exc) {
   if ($("controls").open && !$("phone-panel").hidden) $("phone-message").textContent = error;
   if ($("timing").open) $("edit-error").textContent = error;
   if ($("data-dialog").open) $("data-notice").textContent = error;
+  if ($("runtime-dialog").open) $("runtime-progress").textContent = error;
 }
 let queue = Promise.resolve();
 function act(op, data = {}) {
@@ -711,6 +712,7 @@ function render(info) {
   analysisPanel(info);
   playbackPanel(info);
   storagePanel(info);
+  runtimePanel(info);
   showNotice();
 }
 document.addEventListener("DOMContentLoaded", poll);

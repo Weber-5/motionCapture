@@ -13,6 +13,7 @@
     <script defer src="/player.js"></script>
     <script defer src="/playback.js"></script>
     <script defer src="/storage.js"></script>
+    <script defer src="/runtime.js"></script>
   </head>
   <body>
     <header class="top">
@@ -55,6 +56,7 @@
       <button id="history" hidden>历史试次</button>
       <strong id="connected">正在检查设备…</strong>
       <span id="device-info"></span>
+      <button id="first-setup" hidden>准备模型</button>
       <span id="calibrated" hidden>未标定</span>
       <button id="check-placement" hidden>复核机位</button>
       <select id="sync-mode" aria-label="录制对时方式" hidden>
@@ -182,7 +184,11 @@
         <button aria-label="关闭设置">×</button>
       </form>
       <p id="planned"></p>
-      <button id="manage-storage" class="wide">数据目录与归档</button>
+      <div class="row config-actions">
+        <button id="manage-runtime">环境与模型</button>
+        <button id="manage-storage">数据目录与归档</button>
+      </div>
+      <p id="provider-note"></p>
       <p>1920 × 1080，30 或 29.97 fps，纯视频。各机位的“参数”可选择本地设备或直连 Wi-Fi 手机。</p>
       <label class="row"
         >离线推理后端<select id="provider">
@@ -210,12 +216,34 @@
       <p>仅作用于电脑时间。解析时分别用前后两段动作估计和复核，证据不足时保留原时间。LED 和手动对时优先。</p>
       <label class="row">镜像增强（增加耗时）<input type="checkbox" id="flip" /></label>
       <button id="demo" class="wide primary">解析已缓存的公开样例</button>
-      <p>
-        使用本机已校验的 Pose2Sim 样例。模型或视频缺失时可运行
-        <code>python -m motioncapture fetch --demo --anatomy</code>。
-      </p>
+      <p>使用本机的 Pose2Sim 样例。在「环境与模型」中准备所需文件，完成后可断网解析。</p>
       <button id="system">外观跟随系统</button>
       <button id="quit">退出并释放设备</button>
+    </dialog>
+    <dialog id="runtime-dialog">
+      <form method="dialog" class="dialog-title">
+        <h2>环境与模型</h2>
+        <button aria-label="关闭环境与模型">×</button>
+      </form>
+      <div class="runtime-intro">
+        <strong id="edition"></strong>
+        <p id="environment"></p>
+        <p id="capability"></p>
+      </div>
+      <div class="row">
+        <strong id="probe-device"></strong>
+        <button class="primary" id="run-probe">运行自检</button>
+      </div>
+      <div id="runtime-progress" role="status"></div>
+      <button class="wide" id="cancel-components" hidden>取消准备</button>
+      <div id="module-list"></div>
+      <p>下载会访问对应的上游站点。离线导入只读取所选文件夹中的指定文件。所有文件均校验 SHA-256，异常旧文件保留为 .invalid 副本。</p>
+      <details>
+        <summary>缓存位置与第三方说明</summary>
+        <p id="cache-path"></p>
+        <p>基础权重来自 OpenMMLab，解剖模型来自 Hugging Face 的 qtpose 转换，样例来自 Pose2Sim。使用前请核对各自的许可与数据集条件。</p>
+        <p id="video-license"></p>
+      </details>
     </dialog>
     <dialog id="data-dialog">
       <form method="dialog" class="dialog-title">

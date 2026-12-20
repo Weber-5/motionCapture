@@ -50,6 +50,7 @@ TESTS = {
         "test_reconstruction.py",
         "test_pose.py",
         "test_initialization.py",
+        "test_runtime.py",
         "test_pipeline.py",
         "test_full_body.py",
         "test_workflow.py",
