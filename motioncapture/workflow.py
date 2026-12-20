@@ -14,7 +14,7 @@ from .assets import DEMO, POSE2SIM_REV, checked_demo, checked_models, demo_camer
 from .calibration import load_motion_rig, recording
 from .layout import NAMES
 from .review import write_review
-from .sync import correct_events, parse_events, review_led, usb_timing
+from .sync import correct_events, host_timing, parse_events, review_host, review_led, usb_timing
 from .video import infer_track
 
 METRICS = "metrics.json"
@@ -54,13 +54,23 @@ def legacy_clocks(cameras, events):
     return event_clocks([parsed[c.name] for c in cameras])
 
 
-def local_inputs(folder, rig, *, events=None, synced=False, led=False, review=None, expected=None):
+def local_inputs(
+    folder,
+    rig,
+    *,
+    events=None,
+    synced=False,
+    led=False,
+    host_time=False,
+    review=None,
+    expected=None,
+):
     """Verify recordings, timing and calibration before allocating CUDA resources."""
     folder, rig = Path(folder), Path(rig)
     cameras, info = load_motion_rig(rig, folder)
     digest = sha256(rig.read_bytes()).hexdigest()
     if info is None:
-        if led or review or (not events and not synced):
+        if led or host_time or review or (not events and not synced):
             raise ValueError("Use --events or --synced for a non-USB import")
         paths = [recording(folder / c.name, "motion") for c in cameras]
         clocks = legacy_clocks(cameras, events)
@@ -69,19 +79,30 @@ def local_inputs(folder, rig, *, events=None, synced=False, led=False, review=No
             "events_s": parse_events(events) if events else None,
         }
         return Inputs(cameras, paths, clocks, "import", digest, "本地导入", record)
-    if synced or not (events or led or review):
-        raise ValueError("USB recordings require --led or --events, never --synced")
+    if synced or not (events or led or review or host_time):
+        raise ValueError("USB recordings require --host-time, --led or --events, never --synced")
     if expected is not None and info != expected:
         raise ValueError("片段已更改，请重新载入并复核时间轴。")
     if review is None:
-        review = review_led(folder, info)
+        review = (
+            review_host(folder, info)
+            if host_time or (events and not info.get("led_rois"))
+            else review_led(folder, info)
+        )
     if events:
         review = correct_events(review, info, parse_events(events))
     if not review.get("timing"):
-        raise ValueError(f"LED sync failed: {review['automatic']['errors']}. 请逐帧复核或重录。")
-    timing = usb_timing(info, review["timing"]["events_s"])
+        method = "Host" if review.get("method") == "host" else "LED"
+        raise ValueError(
+            f"{method} sync failed: {review['automatic']['errors']}. 请检查时间戳或逐帧指定事件。"
+        )
+    timing = (
+        host_timing(folder, info)
+        if review.get("method") == "host"
+        else usb_timing(info, review["timing"]["events_s"])
+    )
     if timing != review["timing"]:
-        raise ValueError("对时参数与闪灯事件不一致，请重新复核。")
+        raise ValueError("对时参数与录像时间戳或所选事件不一致，请重新复核。")
     paths = [folder / n / "motion.mkv" for n in NAMES]
     return Inputs(
         cameras,
@@ -183,7 +204,17 @@ def process(
         raise ValueError("主要关节均缺测。请检查单人全身是否入镜、相机顺序、标定与对时。")
     setup = None
     if inputs.info:
-        setup = initialize(capture, inputs.review["timing"]["events_s"]["cam01"][0])
+        # The no-light guide starts at record time, even after a manual correction.
+        timing = inputs.review["timing"]
+        guide_start = 0.0
+        if inputs.info.get("led_rois"):
+            if inputs.review["method"] == "host":
+                edges = inputs.review["automatic"]["edges"].get("cam01")
+                if edges:
+                    guide_start = edges[0]["midpoint_s"]
+            else:
+                guide_start = timing["events_s"]["cam01"][0]
+        setup = initialize(capture, guide_start)
     import onnxruntime as ort
 
     metrics = {
@@ -201,6 +232,7 @@ def process(
         "model_setup_s": round(start - start_processing, 3),
         "clocks": {c.name: row.tolist() for c, row in zip(cameras, inputs.clocks)},
         "timing_method": inputs.review["method"] if inputs.review else "public",
+        "timing_warning": inputs.review["timing"].get("warning") if inputs.info else None,
         "readout_ms": {tr.camera.name: tr.readout_ms for tr in tracks},
         "frames": len(capture.time),
         "duration_s": float(np.ptp(capture.time)),
@@ -230,6 +262,7 @@ def process(
             demo=demo,
             simulated=inputs.source == "simulated",
             trial=inputs.trial,
+            timing_warning=metrics["timing_warning"],
             check=check,
         )
         metrics["total_s"] = round(perf_counter() - started, 3)

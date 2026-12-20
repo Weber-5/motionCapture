@@ -11,7 +11,7 @@ Start in the repository root. Use `.\.codex\verify.ps1 doctor` and `.\.codex\ver
 | 02 | #3 | `.\.codex\verify.ps1 02` | [Simulated preview](02-capture.md) and control readback |
 | 03 | #4 | `.\.codex\verify.ps1 03` | [Four video files](02-capture.md), time sidecars and interrupted input |
 | 04 | #5 | `.\.codex\verify.ps1 04` | [Board and calibration](03-calibration.md) via real video inputs |
-| 05 | #6 | `.\.codex\verify.ps1 05` | [LED synchronization](04-timing.md), short gaps, rolling shutter contract |
+| 05 | #6 | `.\.codex\verify.ps1 05` | [Host, LED and manual synchronization](04-timing.md), short gaps, rolling shutter contract |
 | 06 | #7 | `.\.codex\verify.ps1 06` | [ONNX and exports](05-analysis.md), import by `--events` and `--synced` |
 | 07 | #8 | `.\.codex\verify.ps1 07` | [Offline 133/168-point Blender rigs](05-analysis.md). Add `-Acceptance` for the [operator workflow and profile selection](06-studio.md) |
 | 08 | #9 | `.\.codex\verify.ps1 08` | All, v1 interface and [real recording prerequisite](02-capture.md). Add `-Take` for a completed real motion directory |

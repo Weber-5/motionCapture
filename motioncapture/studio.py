@@ -21,7 +21,7 @@ from .review import SKELETONS, UI, player_script
 from .rig import Rig
 from .rng_lens import Phone, discover_phones, inspect_phone
 from .setup_rig import SetupRig
-from .sync import correct_frames, review_led, valid_pixel
+from .sync import correct_frames, review_host, review_take, valid_pixel
 from .video import recorded_frame
 from .workflow import Cancelled, local_inputs, process, public_inputs
 
@@ -131,7 +131,7 @@ class Station:
         self.thread = threading.Thread(target=run, name=kind)
         self.thread.start()
 
-    def _start(self, stage, trial, square_mm):
+    def _start(self, stage, trial, square_mm, use_led=False):
         if not isinstance(trial, str) or len(trial) > 50:
             raise ValueError("试次名称最多 50 字")
         trial = trial.strip() or "动作"
@@ -142,11 +142,15 @@ class Station:
         # Only a server-generated ID is ever used as a directory component.
         directory = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         profile = self.calibration.path if stage == "motion" else None
+        if type(use_led) is not bool:
+            raise ValueError("请选择无 LED 或 LED 闪光对时。")
+        if stage == "motion" and use_led and set(self.rois) != set(NAMES):
+            raise ValueError("请选择四路 LED 位置，或切换到无 LED 模式。")
         self.rig.start(
             self.takes / directory,
             stage,
             trial=trial,
-            rois=self.rois.copy() if stage == "motion" else None,
+            rois=self.rois.copy() if stage == "motion" and use_led else None,
             rig_sha256=fingerprint(profile) if profile else None,
         )
         if stage == "motion":
@@ -170,7 +174,7 @@ class Station:
             result = (
                 self.calibration.compute(clip, progress=progress)
                 if clip.stage != "motion"
-                else review_led(clip.root, info)
+                else review_take(clip.root, info)
             )
             return info, result
 
@@ -193,7 +197,7 @@ class Station:
         label = {
             "intrinsics": "校验录像并计算内参",
             "floor": "校验地面角点与外参",
-            "motion": "校验四路文件和 LED 对时",
+            "motion": "校验四路文件和时间戳",
         }
         self._run_job("verify", label[clip.stage], process, saved)
 
@@ -209,9 +213,14 @@ class Station:
             path = self.motion_root() / name / "motion.mkv"
         return recorded_frame(path, index)
 
-    def _correct(self, indices):
+    def _correct(self, indices, *, host=False):
         root = self.motion_root()
-        report = correct_frames(root, self.motion, self.review, indices)
+        if host:
+            report = review_host(root, self.motion, self.review)
+            if not report["timing"]:
+                raise ValueError(report["automatic"]["errors"]["sync"])
+        else:
+            report = correct_frames(root, self.motion, self.review, indices)
         path = root / datetime.now().strftime("%Y%m%d-%H%M%S-%f.sync.json")
         with path.open("x", encoding="utf-8") as f:
             json.dump(report, f, ensure_ascii=False, allow_nan=False, indent=2)
@@ -247,7 +256,7 @@ class Station:
             root = self.motion_root()
             profile = self.motion_rig
             if not self.review or not self.review["timing"]:
-                raise ValueError("录像尚未对时。请先复核 LED 或逐帧指定事件。")
+                raise ValueError("录像尚未对时。请先打开对时复核，选择电脑时间或逐帧指定事件。")
             if profile not in self.calibration.saved:
                 raise ValueError("缺少本次录制对应的标定，请在完成标定后重新录制。")
         if not self.rig.capacity(self.root)["enough"]:
@@ -401,6 +410,8 @@ class Station:
                 self.rig.pulse()
             elif op == "correct":
                 self._correct(message.get("frames"))
+            elif op == "use-host-time":
+                self._correct(None, host=True)
             elif op == "open-take":
                 self._open_take(message.get("name"))
             elif op == "solve":
@@ -417,7 +428,10 @@ class Station:
                 os.startfile(folder)
             elif op == "start":
                 self._start(
-                    message.get("stage"), message.get("trial", ""), message.get("square_mm")
+                    message.get("stage"),
+                    message.get("trial", ""),
+                    message.get("square_mm"),
+                    message.get("use_led", False),
                 )
             elif op == "scene":
                 if message.get("stage") not in ("intrinsics", "floor", "motion"):

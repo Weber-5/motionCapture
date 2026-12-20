@@ -568,7 +568,7 @@ function recordPanel(info) {
 }
 $("record").onclick = async () => {
   if (state.recording) await act("stop");
-  else await act("start", { stage: "motion", trial: $("trial").value });
+  else await act("start", { stage: "motion", trial: $("trial").value, use_led: $("sync-mode").value === "led" });
 };
 $("cancel-take").onclick = async () => {
   if (!confirm("取消将释放全部摄像头，未完成片段仅保留在本地。确定取消？")) return;
@@ -607,7 +607,7 @@ $("inspect").onclick = () => {
             s.repeated_frames +
             " 帧（累计），最长画面不变 " +
             s.max_repeat_ms +
-            " ms。请结合 LED 对时和实际动作复核。",
+            " ms。请对照各机位的实际动作复核。",
         ),
       );
   }

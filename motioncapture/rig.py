@@ -387,14 +387,16 @@ class Rig:
             )
             self.clip = clip.__enter__()
             self.started_ns = time.perf_counter_ns()
-            self.guide_start = None
+            self.guide_start = self.started_ns if stage == "motion" and not rois else None
             self.dark = []
             if self.simulate:
                 for v in self.views.values():
                     v.source.stage = stage
                     v.source.start_time = self.started_ns / 1e9
                     v.source.pulse = -1.0
-                    v.source.first_pulse = None
+                    v.source.first_pulse = (
+                        self.started_ns / 1e9 if self.guide_start is not None else None
+                    )
 
     def detach(self):
         """Latch the same stop boundary for all slots. Caller must finalize this clip."""

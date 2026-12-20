@@ -55,6 +55,10 @@
       <strong id="connected">正在检查设备…</strong>
       <span id="device-info"></span>
       <span id="calibrated" hidden>未标定</span>
+      <select id="sync-mode" aria-label="录制对时方式" hidden>
+        <option value="host">无 LED · 电脑时间</option>
+        <option value="led">LED 闪光对时（可选）</option>
+      </select>
       <button id="mark" aria-pressed="false" hidden>标记 LED</button>
       <button id="pulse" hidden>模拟闪灯</button>
       <span id="storage" hidden></span>
@@ -145,7 +149,8 @@
         <button aria-label="关闭对时">×</button>
       </form>
       <div id="sync-summary"></div>
-      <p>首尾两次事件拟合时钟，中间事件用于独立复核。30 fps 每帧约 33.3 ms，闪灯只能提供帧级对齐。</p>
+      <p>无 LED 时按电脑收帧时间粗对齐。也可逐帧指定四路都能看到的首尾事件，中间事件用于复核。</p>
+      <button id="use-host-time" hidden>跳过 LED，使用电脑时间</button>
       <button id="edit-events">逐帧指定事件</button>
       <section id="editor" hidden>
         <p>

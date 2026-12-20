@@ -1,6 +1,10 @@
 "use strict";
 // The image and overlay both use "contain". Ignore the letterbox on every click.
 let marking = false;
+$("sync-mode").onchange = () => {
+  marking=false;
+  render(state);
+};
 function markLed(tile, event) {
   if (page !== "record" || !marking || tile.image.hidden || !state.views[tile.name]?.live) return;
   const box = tile.image.getBoundingClientRect();
@@ -17,24 +21,28 @@ $("mark").onclick = () => {
 $("pulse").onclick = () => act("pulse");
 function timingPanel(info) {
   const visible = page === "record",
+    led = $("sync-mode").value === "led",
     count = Object.keys(info.rois).length;
+  $("sync-mode").hidden = !visible;
+  $("sync-mode").disabled = !!info.job || !!info.recording;
+  if (led && count !== 4 && !info.recording) $("record").disabled=true;
   if (info.recording || info.job || !visible) marking = false;
   $("grid").classList.toggle("marking", marking);
-  $("mark").hidden = !visible;
+  $("mark").hidden = !visible || !led;
   $("mark").textContent = (marking ? "完成标记" : "标记 LED") + "　" + count + "/4";
   $("mark").setAttribute("aria-pressed", marking);
   $("mark").disabled = !!info.recording || !!info.job || !info.ready;
-  $("pulse").hidden = !visible || !info.simulated || info.recording !== "motion";
+  $("pulse").hidden = !visible || !led || !info.simulated || info.recording !== "motion";
   for (const [name, tile] of cameras) {
     const mark = tile.el.querySelector(".led-cross");
     const point = info.rois[name];
-    mark.setAttribute("visibility", point && visible && info.views[name]?.live ? "visible" : "hidden");
+    mark.setAttribute("visibility", point && visible && led && info.views[name]?.live ? "visible" : "hidden");
     if (point) mark.setAttribute("transform", "translate(" + point.join(" ") + ")");
   }
   const sync = info.sync;
   $("review-sync").hidden = !sync || !!info.job || !!info.recording;
   $("review-sync").classList.toggle("warning", !sync?.timing);
-  $("review-sync").textContent = sync?.timing ? "对时复核" : "无法对时 · 逐帧复核";
+  $("review-sync").textContent = sync?.timing ? "对时复核" : "无法对时 · 选择方式";
   if (!visible || info.job || !info.capacity.enough || (!info.ready && !sync)) return;
   if (marking) {
     const point = info.rois[selected];
@@ -51,6 +59,7 @@ function timingPanel(info) {
           ? "垂臂自然站立　" + Math.ceil(3 - t) + " 秒"
           : t < 6
             ? "双臂向外展开 30° 至 45°　" + Math.ceil(6 - t) + " 秒"
+            : !led ? "开始动作，完成后停止录制。"
             : info.simulated && t < 15
               ? "模拟慢速深蹲中，可补闪一次复核。"
               : "开始动作，完成后再闪一次并留出熄灯画面。";
@@ -60,14 +69,16 @@ function timingPanel(info) {
       info.completed.motion.trial +
       " · 文件已校验　" +
       (!sync.timing
-        ? "请逐帧指定事件或重录。"
+        ? "可改用电脑时间或逐帧指定事件。"
+        : sync.method==="host" ? "电脑时间粗对齐 · 同步精度未验证"
         : (sync.method === "manual" ? "手动对时" : "LED 对时") +
           (sync.timing.check_residual_ms === null ? " · 未独立验证" : " · 已检查中间事件"));
   } else {
     $("record-help").textContent =
-      count === 4
+      !led ? "无需闪灯。录制后自然站立 3 秒、双臂外展 3 秒，再开始动作。电脑时间粗对齐，可能有延迟。"
+      : count === 4
         ? "已标记四路。首尾留熄灯画面，各亮约 0.3 秒，可在中途补闪一次复核。"
-        : "先标记四路 LED，或录制后逐帧指定事件。" + (info.simulated ? "模拟灯为画面上方的深色圆点。" : "");
+        : "请标记四路 LED，或切换到无 LED 模式。" + (info.simulated ? "模拟灯为画面上方的深色圆点。" : "");
   }
 }
 
@@ -80,6 +91,8 @@ function timingSummary() {
   const box = $("sync-summary");
   box.replaceChildren();
   const timing = review.timing || review.automatic.rejected;
+  const host=review.method==="host";
+  $("use-host-time").hidden=host || !!review.timing;
   if (!review.timing) {
     for (const [slot, msg] of Object.entries(review.automatic.errors)) {
       box.append(make("div", (cameras.get(slot)?.label || "对时") + " · " + msg, "warning"));
@@ -90,23 +103,23 @@ function timingSummary() {
     box.append(
       make(
         "strong",
-        (review.method === "manual" ? "手动修正" : "自动检测") +
+        (host ? "电脑收帧时间粗对齐" : review.method === "manual" ? "手动修正" : "自动检测") +
           "　参考 cam01　共同区间 " +
           timing.overlap_s.map((t) => t.toFixed(4)).join(" – ") +
           " s",
       ),
     );
+  if (host) box.append(make("p",timing.warning,"warning"));
   for (const [i, n] of timing.camera_order.entries()) {
     const map = timing.mapping[n];
     const check = timing.check_residual_ms;
-    const raw = timing.events_s[n].map((t) => t.toFixed(4)).join(" / ");
+    const raw = (timing.events_s[n] || []).map((t) => t.toFixed(4)).join(" / ");
     box.append(
       make(
         "div",
         cameras.get(n).label +
-          "　事件 " +
-          raw +
-          " s　偏移 " +
+          (host ? "" : "　事件 " + raw + " s") +
+          "　偏移 " +
           (map.b_s * 1000).toFixed(2) +
           " ms　漂移 " +
           map.drift_ppm.toFixed(1) +
@@ -115,6 +128,7 @@ function timingSummary() {
       ),
     );
   }
+  if(host) return;
   const details = make("details");
   details.append(make("summary", "查看自动检测原始边界（秒）"));
   for (const n of slots) {
@@ -132,6 +146,12 @@ function timingSummary() {
   }
   box.append(details);
 }
+$("use-host-time").onclick=async()=>{
+  if(await act("use-host-time")){
+    $("editor").hidden=true;
+    timingSummary();
+  } else $("sync-summary").append(make("p",error,"warning"));
+};
 $("review-sync").onclick = () => {
   timingSummary();
   $("editor").hidden = true;

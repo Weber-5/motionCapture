@@ -8,7 +8,7 @@ import numpy as np
 
 from .analysis import event_clocks
 from .layout import NAMES, SIZE
-from .recording import precise_times
+from .recording import NS, precise_times, timestamps
 from .video import frames
 
 
@@ -169,6 +169,10 @@ def usb_timing(info, events):
             raise ValueError(f"{name}: event outside the recording or wrong count")
     fps = float(Fraction(*info["modes"]["cam01"]["rate"]))
     timing = synchronize(events, fps=fps)
+    return _with_overlap(info, timing, fps)
+
+
+def _with_overlap(info, timing, fps):
     lower = max(-v["b_s"] / v["a"] for v in timing["mapping"].values())
     upper = min(
         (info["streams"][n]["duration_s"] - v["b_s"]) / v["a"] for n, v in timing["mapping"].items()
@@ -176,6 +180,64 @@ def usb_timing(info, events):
     if upper - lower < 1 / fps:
         raise ValueError("No usable clock overlap")
     return {**timing, "overlap_s": [lower, upper]}
+
+
+def host_timing(root, info):
+    """Approximate a shared timeline using measured arrival times, never frame indices."""
+    origins = []
+    rates = []
+    epoch = info["streams"][NAMES[0]]["host_start_ns"]
+    for name in NAMES:
+        ns = timestamps(root / name / "motion.mkv")
+        src = (ns[:, 0] - ns[0, 0]) / NS
+        host = (ns[:, 1] - epoch) / NS
+        # A robust offset absorbs typical scheduling jitter. Only estimate
+        # relative clock rate on long takes with enough temporal separation.
+        rate = 1.0
+        if src[-1] >= 30:
+            k = max(1, len(src) // 4)
+            rate = float(np.median((host[-k:] - host[:k]) / (src[-k:] - src[:k])))
+            if not 0.98 <= rate <= 1.02:
+                raise ValueError(f"{name} 收帧时间异常，请手动对时。")
+        rates.append(rate)
+        origins.append(float(np.median(host - rate * src)))
+    clocks = [[rates[0] / rate, (origins[0] - start) / rate] for start, rate in zip(origins, rates)]
+    fps = float(Fraction(*info["modes"][NAMES[0]]["rate"]))
+    timing = {
+        "reference": NAMES[0],
+        "camera_order": list(NAMES),
+        "clocks": clocks,
+        "mapping": {
+            n: {"a": a, "b_s": b, "drift_ppm": round((a - 1) * 1e6, 3)}
+            for n, (a, b) in zip(NAMES, clocks)
+        },
+        "events_s": {},
+        "check_residual_ms": None,
+        "frame_ms": round(1000 / fps, 4),
+        "warning": "电脑收帧时间粗对齐，未经闪光验证。手机传输延迟可能导致动作错位。",
+    }
+    return _with_overlap(info, timing, fps)
+
+
+def review_host(root, info, previous=None):
+    review = {
+        "units": "s since first source frame",
+        "method": "host",
+        "timing": None,
+        "automatic": {"edges": {}, "errors": {}, "timing": None},
+        "manual": None,
+    }
+    if previous:
+        review["automatic"] = previous["automatic"]
+    try:
+        review["timing"] = host_timing(root, info)
+    except ValueError as exc:
+        review["automatic"] = {**review["automatic"], "errors": {"sync": str(exc)}}
+    return review
+
+
+def review_take(root, info):
+    return review_led(root, info) if info.get("led_rois") else review_host(root, info)
 
 
 def review_led(root, info):

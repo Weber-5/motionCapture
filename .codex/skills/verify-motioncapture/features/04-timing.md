@@ -1,17 +1,18 @@
 # Align independent camera timelines
 
-A recording uses a common light to align observations. Two flashes fit a clock and a third checks the result.
+By default the studio estimates alignment from camera and host arrival timestamps. This cannot measure exposure latency. Optionally use two flashes to fit a clock and a third to check the result.
 
 ## Sub-features
 
 - `led-scan` measures three flashes in four time-shifted clips.
+- `test_host_timing.py` checks arrival jitter, clock drift, overlap, stale markers, manual override and revalidation before solving.
 - `clock-reject` checks weak light, unequal counts, gaps and inconsistent timing.
 - `manual-events` processes explicit event pairs by camera name.
 - `already-synced` processes a source known to share a common time base.
 
 ## How to get to it (user POV)
 
-The current solve CLI supports `--events` and `--synced` as mutually exclusive switches. For USB, mark each light in the recording page, then use the automatic review or select exact frames. `sync <take>` reads stored ROIs. USB solve requires `--led` or `--events`.
+For a captured take, `sync <take>` uses the stored LED regions when present and host timestamps otherwise. `--host-time` explicitly switches to unverified arrival timing. Choose one of `--host-time`, `--led` or `--events` for a USB solve. Ordinary video imports use `--events` or `--synced`.
 
 ## Driving it with verify-motioncapture
 

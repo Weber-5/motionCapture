@@ -38,6 +38,7 @@ TESTS = {
     "05": [
         "test_sync.py",
         "test_usb_timing.py",
+        "test_host_timing.py",
         "test_pipeline.py::test_event_offset_drift_and_mixed_rate",
         "test_pipeline.py::test_skips_dropped_frame_gaps_and_endpoints",
     ],

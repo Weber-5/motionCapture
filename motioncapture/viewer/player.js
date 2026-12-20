@@ -523,6 +523,10 @@ function mountMotionPlayer(root, data, host = null) {
   scrub.max = end;
   scrub.oninput = () => go(scrub.valueAsNumber);
   el("source").textContent = data.source + " · " + cameras.length + " 机位";
+  if (data.timing_warning) {
+    el("source").textContent += " · 电脑对时未验证";
+    el("source").title = data.timing_warning;
+  }
   el("layer").hidden = !data.anatomy;
   for (const axis of ["x", "y", "z"]) {
     const node = document.createElement("span");

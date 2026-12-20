@@ -68,7 +68,15 @@ def review_data(capture):
 
 
 def write_review(
-    capture, output: Path, *, demo=False, fragment=False, simulated=False, trial=None, check=None
+    capture,
+    output: Path,
+    *,
+    demo=False,
+    fragment=False,
+    simulated=False,
+    trial=None,
+    timing_warning=None,
+    check=None,
 ):
     count = capture.geometry.xyz.shape[1]
     if count not in SKELETONS:
@@ -89,6 +97,7 @@ def write_review(
         "angle_columns": [list(ANGLES)[i] for i in ANGLE_ORDER],
         "source": "Pose2Sim" if demo else "模拟采集" if simulated else "本地采集",
         "trial": trial,
+        "timing_warning": timing_warning,
         "time_origin_s": float(capture.time[0]),
         "anatomy": anatomy,
         "skeleton": SKELETONS[count].name,

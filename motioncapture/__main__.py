@@ -11,7 +11,7 @@ from .calibration import board_svg, calibrate, calibrate_usb, save_rig
 from .devices import VIRTUAL, discover, inventory, probe, read_bindings, resolve, save_bindings
 from .layout import plan
 from .recording import load_clip
-from .sync import correct_events, parse_events, review_led
+from .sync import correct_events, parse_events, review_host, review_take
 from .workflow import legacy_clocks, local_inputs, process, public_inputs
 
 
@@ -62,9 +62,13 @@ def parser():
         action="store_true",
         help="count complete frames in all 2, 3 and 4 camera subsets",
     )
-    scan = commands.add_parser("sync", help="review LED timing for a verified USB motion take")
+    scan = commands.add_parser("sync", help="review host, LED or manual timing for a verified take")
     scan.add_argument("folder", type=Path)
-    scan.add_argument("--events", nargs="+", metavar="CAM=FIRST,LAST")
+    scan_mode = scan.add_mutually_exclusive_group()
+    scan_mode.add_argument("--events", nargs="+", metavar="CAM=FIRST,LAST")
+    scan_mode.add_argument(
+        "--host-time", action="store_true", help="use unverified host arrival time"
+    )
     scan.add_argument("--output", type=Path, help="new file for the timing evidence")
     motion = commands.add_parser(
         "solve", help="process one motion.mp4, .mov or .mkv per camera folder"
@@ -73,6 +77,11 @@ def parser():
     motion.add_argument("--rig", type=Path, default=Path(".local/session.rig.json"))
     sync = motion.add_mutually_exclusive_group(required=True)
     sync.add_argument("--led", action="store_true", help="align USB videos by their marked LED")
+    sync.add_argument(
+        "--host-time",
+        action="store_true",
+        help="roughly align a recorded take by host timestamps without LED",
+    )
     sync.add_argument(
         "--events",
         metavar="CAM=FIRST,LAST",
@@ -129,7 +138,7 @@ def _clocks(tracks, events):
 
 
 def _review(args, info):
-    review = review_led(args.folder, info)
+    review = review_host(args.folder, info) if args.host_time else review_take(args.folder, info)
     if args.events:
         review = correct_events(review, info, parse_events(args.events))
     if args.command == "sync":
@@ -140,7 +149,7 @@ def _review(args, info):
         print(text)
     if not review["timing"]:
         raise ValueError(
-            f"LED sync failed: {review['automatic']['errors']}. Use --events or record again."
+            f"{review['method']} sync failed: {review['automatic']['errors']}. Use --events or record again."
         )
     return review
 
@@ -155,7 +164,12 @@ def solve(args):
         inputs = public_inputs()
     else:
         inputs = local_inputs(
-            args.folder, args.rig, events=args.events, synced=args.synced, led=args.led
+            args.folder,
+            args.rig,
+            events=args.events,
+            synced=args.synced,
+            led=args.led,
+            host_time=args.host_time,
         )
     result = process(
         inputs,

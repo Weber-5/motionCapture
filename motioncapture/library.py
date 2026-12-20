@@ -7,7 +7,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from .recording import MANIFEST, load_clip
 from .review import read_payload
-from .sync import correct_frames, review_led
+from .sync import correct_frames, review_host, review_take
 from .workflow import METRICS
 
 
@@ -69,11 +69,15 @@ class Library:
         info = load_clip(folder, "motion")
         if info["simulated"] is not self.simulated:
             raise ValueError("不可混用真实与模拟片段")
-        review = review_led(folder, info)
+        review = review_take(folder, info)
         latest = max(folder.glob("*.sync.json"), default=None)
         if latest:
             data = json.loads(latest.read_text(encoding="utf-8"))
-            review = correct_frames(folder, info, review, data["manual"]["frames"])
+            review = (
+                review_host(folder, info, review)
+                if data.get("method") == "host"
+                else correct_frames(folder, info, review, data["manual"]["frames"])
+            )
         return info, review
 
     def output(self, name):
