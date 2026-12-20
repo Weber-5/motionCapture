@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .geometry import Reconstruction, triangulate
+from .initialization import initialize  # noqa: F401 - existing analysis API
 from .kinematics import optimize
 from .landmarks import ANGLES, JOINTS, MIDPOINTS, catalog, derived_points, geometry_angle
 from .markers import NAMES
@@ -355,70 +356,3 @@ def reconstruct(tracks, clocks, *, refine_frames=0, check=None, method="joint"):
             **report,
         },
     )
-
-
-def initialize(capture, first_flash_s):
-    """Two static poses after the first light. Keep absolute world coordinates and angles."""
-    t = capture.time - first_flash_s
-    xyz = capture.geometry.xyz
-    warnings = []
-    if not np.isfinite(first_flash_s) or len(t) < 2:
-        return {"status": "insufficient", "warnings": ["请检查首闪时间"]}
-    poses = []
-    for start, stop, label in ((0.6, 2.8, "自然站立"), (3.8, 5.9, "A 字姿势")):
-        within = (t >= start) & (t <= stop)
-        pose = xyz[within, 5:17]
-        visible = np.isfinite(pose).all(axis=2)
-        expected = round((stop - start) / np.median(np.diff(t)))
-        if (
-            len(pose) < max(12, 0.75 * expected)
-            or np.ptp(t[within]) < 1.6
-            or visible.mean(axis=0).min() < 0.65
-        ):
-            return {
-                "status": "insufficient",
-                "warnings": [f"{label}时长或关节可见率不足，请检查遮挡和时间轴"],
-            }
-        center = np.nanmedian(pose, axis=0)
-        if np.nanpercentile(np.linalg.norm(pose - center, axis=2), 90) > 0.06:
-            warnings.append(f"{label}阶段移动或关键点抖动较大")
-        poses.append(center)
-    neutral, arms = poses
-    bends = {}
-    lengths = {}
-    for name, (a, b, c) in JOINTS.items():
-        start = (0.6 <= t) & (t <= 2.8)
-        data = bend(xyz[start], (a, b, c))
-        side, joint = name.split("_")
-        segments = ("thigh", "shank") if joint == "knee" else ("upper_arm", "forearm")
-        for seg, (i, j) in zip(segments, ((a, b), (b, c))):
-            distances = np.linalg.norm(xyz[start, i] - xyz[start, j], axis=1)
-            if (
-                np.isfinite(distances).mean() < 0.6
-                or np.nanmedian(distances) < 0.05
-                or np.isfinite(data).mean() < 0.5
-            ):
-                return {"status": "insufficient", "warnings": ["自然站立时缺少连续的有效肢段"]}
-            lengths[f"{side}_{seg}"] = round(float(np.nanmedian(distances)), 5)
-        bends[name] = round(float(np.nanmedian(data)), 2)
-
-    # Check each arm against the downward vertical, relative to its own shoulder.
-    def arm_angles(pose):
-        delta = pose[4:6] - pose[:2]
-        return np.degrees(np.arctan2(np.linalg.norm(delta[:, :2], axis=1), -delta[:, 2]))
-
-    spread = arm_angles(arms)
-    if (arm_angles(neutral) > 30).any() or (spread < 20).any() or (spread > 75).any():
-        warnings.append("请先垂臂站立，再将双臂向外打开约 30 至 45 度")
-    if np.linalg.norm(arms[4] - arms[5]) < np.linalg.norm(arms[0] - arms[1]) + 0.2:
-        warnings.append("A 字姿势双手间距偏小，请检查双臂是否展开")
-    if max(bends["left_knee"], bends["right_knee"]) > 30:
-        warnings.append("自然站立时膝弯曲较大，请检查起始姿势")
-    return {
-        "status": "review" if warnings else "ready",
-        "warnings": warnings,
-        "pelvis_center_m": neutral[6:8].mean(axis=0).round(5).tolist(),
-        "neutral_bend_deg": bends,
-        "segment_lengths_m": lengths,
-        "arm_spread_deg": spread.round(1).tolist(),
-    }

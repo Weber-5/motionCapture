@@ -114,10 +114,25 @@ $("summary").onclick = () => {
   const init = m.initialization;
   if (init) {
     add("站姿初始化", { ready: "通过", review: "需复查", insufficient: "证据不足" }[init.status]);
+    if (init.windows) {
+      out.append(make("p", "自动选择的稳定区间 · 时间相对参考机位首帧，保留原始坐标和几何角。"));
+      for (const [key, title] of [["neutral", "垂臂站立"], ["a_pose", "A 字姿势"]]) {
+        const sample = init.windows[key];
+        add(title, sample.start_s.toFixed(2) + " 至 " + sample.end_s.toFixed(2) + " s");
+        add("最少可见率 / 位移 P90", (100 * sample.min_visibility).toFixed(0) + "% / " +
+          (100 * sample.p90_displacement_m).toFixed(1) + " cm");
+      }
+    }
     for (const warning of init.warnings) out.append(make("p", warning));
     if (init.pelvis_center_m) {
       add("骨盆中心 (m)", init.pelvis_center_m.join(", "));
       add("双臂展开角", init.arm_spread_deg.join("° / ") + "°");
+      const lengths = init.segment_lengths_m;
+      if (lengths) {
+        for (const [seg, label] of Object.entries({upper_arm: "上臂", forearm: "前臂", thigh: "大腿", shank: "小腿"}))
+          add(label + "长 · 左 / 右", ["left", "right"].map((s) =>
+            (lengths[s + "_" + seg] * 100).toFixed(1)).join(" / ") + " cm");
+      }
     }
   }
   out.append(make("p", "角度为无符号几何量。覆盖率及重投影误差不能代表真人关节的定位精度。"));
