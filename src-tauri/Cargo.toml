@@ -1,0 +1,28 @@
+[package]
+name = "motioncapture-desktop"
+version = "0.3.0"
+description = "MotionCapture local four-camera workstation"
+authors = ["Weber-5"]
+edition = "2021"
+license = "MIT"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
+[dependencies]
+tauri = { version = "=2.13.1", features = [] }
+rfd = { version = "=0.18.0", default-features = false }
+serde_json = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+strip = true
+panic = "abort"

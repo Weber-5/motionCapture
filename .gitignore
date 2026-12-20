@@ -1,5 +1,10 @@
 /.local/
 /.venv/
+/src-tauri/target/
+/src-tauri/binaries/
+/src-tauri/gen/
+/desktop/node_modules/
+/desktop/.build/
 /.idea/
 /.vscode/
 /.env

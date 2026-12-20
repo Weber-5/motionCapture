@@ -1,0 +1,53 @@
+name: Windows checks
+
+on:
+  push:
+    branches: [main, "codex/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: false
+      - run: uv sync --locked --python 3.12 --extra cpu --group dev
+      - run: .\.venv\Scripts\ruff.exe check motioncapture tests tools desktop
+      - name: Check workspace and playback scripts
+        shell: pwsh
+        run: |
+          foreach ($file in Get-ChildItem -Path motioncapture/studio, motioncapture/viewer -Filter *.js) {
+            node --check $file.FullName
+            if ($LASTEXITCODE) { throw "Invalid script $file" }
+          }
+      - name: Compile Media Foundation worker
+        run: .\native\build.ps1
+      - name: Run synthetic and offline tests
+        run: .\.venv\Scripts\python.exe -B -X utf8 -m pytest -q --tb=short
+      - run: .\.venv\Scripts\python.exe -B -X utf8 -m motioncapture plan
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update
+      - run: cargo +stable fmt --check
+      - run: cargo +stable test --locked --release
+      - run: cargo +stable clippy --locked --release --all-targets -- -D warnings

@@ -1,0 +1,6 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/motion-engine"],
+    "resources": { "binaries/runtime/": "runtime/" }
+  }
+}

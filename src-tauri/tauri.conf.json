@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MotionCapture",
+  "mainBinaryName": "MotionCapture",
+  "version": "0.3.0",
+  "identifier": "io.github.weber-5.motioncapture",
+  "build": { "frontendDist": "../desktop/start" },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": false,
+    "security": {
+      "csp": "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "capabilities": []
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Weber-5",
+    "icon": ["icons/motion.ico"],
+    "shortDescription": "多机位单人动作捕捉",
+    "windows": {
+      "webviewInstallMode": { "type": "offlineInstaller" },
+      "nsis": {
+        "installMode": "currentUser",
+        "compression": "lzma",
+        "languages": ["SimpChinese", "English"],
+        "installerHooks": "installer.nsh"
+      }
+    }
+  }
+}

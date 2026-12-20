@@ -1,0 +1,6 @@
+{
+  "name": "motioncapture-packaging",
+  "private": true,
+  "version": "0.3.0",
+  "devDependencies": { "@tauri-apps/cli": "2.13.1" }
+}

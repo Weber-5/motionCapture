@@ -2,3 +2,4 @@
 *.cmd text eol=crlf
 *.glb binary
 *.blend binary
+*.ico binary

@@ -1,0 +1,13 @@
+body {
+  color-scheme: light dark;
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: light-dark(#f7f9fd, #15161b);
+  color: light-dark(#121724, #f3f5fa);
+  font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+main { text-align: center; }
+h1 { margin: 0.55em 0; letter-spacing: -0.04em; }
+progress { width: 13em; height: 0.4em; accent-color: #0768f8; }
