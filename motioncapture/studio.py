@@ -10,10 +10,11 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryFile
-from time import perf_counter
+from time import monotonic, perf_counter
 from urllib.parse import parse_qs, urlsplit
 
 from . import runtime
+from .assets import MissingAsset
 from .calibration import board_outline, board_svg
 from .devices import inventory, read_bindings, save_bindings
 from .layout import NAMES
@@ -24,6 +25,7 @@ from .rng_lens import Phone, discover_phones, inspect_phone
 from .setup_rig import SetupRig
 from .storage import DataRoots, archive, pick_directory
 from .sync import correct_frames, review_host, review_take, valid_pixel
+from .updates import ReleaseMonitor
 from .video import recorded_frame
 from .workflow import Cancelled, local_inputs, process, public_inputs
 
@@ -38,6 +40,8 @@ STATIC = {
     "/playback.js": ("playback.js", "text/javascript; charset=utf-8"),
     "/storage.js": ("storage.js", "text/javascript; charset=utf-8"),
     "/runtime.js": ("runtime.js", "text/javascript; charset=utf-8"),
+    "/updates.js": ("updates.js", "text/javascript; charset=utf-8"),
+    "/settings.css": ("settings.css", "text/css; charset=utf-8"),
 }
 
 
@@ -49,6 +53,10 @@ class Station:
         self.root = self.storage.default if self.storage.error else self.storage.requested
         self.last_archive = None
         self.runtime = runtime.inventory()
+        self.updates = ReleaseMonitor(
+            Path(".local/updates.json"), "NVIDIA" if self.runtime["cuda_build"] else "CPU"
+        )
+        self.feedback = None
         self.rig = Rig(simulate=simulate)
         self.lock = threading.RLock()
         self.devices = []
@@ -117,6 +125,8 @@ class Station:
                 "storage": directory,
                 "last_archive": self.last_archive,
                 "runtime": self.runtime,
+                "updates": self.updates.snapshot(),
+                "feedback": self.feedback,
                 "current": self.current,
                 "rois": self.rois.copy(),
                 "sync": self.review,
@@ -175,7 +185,10 @@ class Station:
         if operation not in ("verify", "prepare") or device not in ("cpu", "cuda"):
             raise ValueError("请选择组件或推理设备")
         if operation == "prepare":
-            if not isinstance(group, str) or group not in self.runtime["modules"]:
+            if group == "bundle":
+                if not isinstance(directory, str) or not directory or message.get("download"):
+                    raise ValueError("请选择离线包文件夹。")
+            elif not isinstance(group, str) or group not in self.runtime["modules"]:
                 raise ValueError("该组件不适用于当前版本")
             if directory is None and message.get("download") is not True:
                 raise ValueError("请明确选择下载或离线导入")
@@ -189,11 +202,10 @@ class Station:
 
         def done(report):
             self.runtime = report
-            self.notice = (
-                "组件准备完成，已核对文件。"
-                if operation == "prepare"
-                else "环境自检完成，请查看下方结果。"
-            )
+            if operation == "prepare":
+                self.notice = "组件校验完成。"
+                if report.get("imported"):
+                    self.notice = f"已校验 {len(report['imported'])} 组离线组件。"
 
         self._run_job(
             "components",
@@ -208,20 +220,33 @@ class Station:
             raise ValueError("请等待当前任务完成")
         self.job = {"kind": kind, "label": label}
         self.notice = ""
+        self.feedback = None
 
         def run():
+            failed = False
             try:
                 result = operation()
                 with self.lock:
                     publish(result)
-            except Cancelled as exc:
-                with self.lock:
-                    self.notice = str(exc)
             except Exception as exc:  # noqa: BLE001 - surface background failures to the operator
+                failed = not isinstance(exc, Cancelled)
+                text = str(exc) or type(exc).__name__
+                if isinstance(exc, MissingAsset):
+                    text = exc.hint
+                elif failed:
+                    text = f"{label}失败，{text}"
+                # A cancelled import can still have completed independent groups.
+                refreshed = None
+                if kind == "components" or isinstance(exc, MissingAsset):
+                    refreshed = runtime.inventory(verify=failed)
                 with self.lock:
-                    self.notice = f"{label}失败，{str(exc) or type(exc).__name__}"
+                    if refreshed:
+                        self.runtime = refreshed
+                    self.notice = text
             finally:
                 with self.lock:
+                    if kind in ("components", "archive"):
+                        self.feedback = {"kind": kind, "message": self.notice, "failed": failed}
                     self.job = None
 
         self.thread = threading.Thread(target=run, name=kind)
@@ -504,7 +529,13 @@ class Station:
                 and not self.storage.available()
             ):
                 raise ValueError("数据盘不可用，请检查设置中的数据目录。")
-            if op == "components":
+            if op == "check-updates":
+                self.updates.check()
+            elif op == "auto-updates":
+                self.updates.set_enabled(message.get("enabled"))
+            elif op == "open-update":
+                self.updates.open_release()
+            elif op == "components":
                 self._components(message)
             elif op == "cancel-components":
                 if not self.job or self.job["kind"] != "components":
@@ -634,12 +665,22 @@ class OperatorServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 32
 
-    def __init__(self, station):
+    def __init__(self, station, *, check_updates=False):
         self.station = station
         self.token = secrets.token_urlsafe(32)
         super().__init__(("127.0.0.1", 0), Handler)
         self.host = f"127.0.0.1:{self.server_port}"
         self.origin = f"http://{self.host}"
+        self.next_check = 0.0 if check_updates and not station.rig.simulate else None
+
+    def service_actions(self):
+        # The server loop already runs while the UI is open. Avoid a second timer
+        # thread and keep even the initial network check off the startup path.
+        if self.next_check is None or monotonic() < self.next_check:
+            return
+        self.next_check = monotonic() + 60
+        if not self.station.job and not self.station.rig.views and not self.station.rig.clip:
+            self.station.updates.check(automatic=True)
 
     def server_close(self):
         self.token = None
@@ -814,7 +855,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def launch(*, simulate=False, browser=True):
     root = Path(".local") / ("studio-simulated" if simulate else "studio")
-    with OperatorServer(Station(root, simulate)) as server:
+    with OperatorServer(Station(root, simulate), check_updates=True) as server:
         url = f"{server.origin}/#{server.token}"
         print(
             "MotionCapture | " + ("模拟设备" if simulate else "本机相机") + " | Ctrl+C 退出",

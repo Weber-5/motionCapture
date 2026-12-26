@@ -734,21 +734,6 @@ details {
 #numbers strong {
   text-align: right;
 }
-.model-choice {
-  display: grid;
-  gap: 0.5rem;
-  margin-block: 1rem;
-}
-#anatomy {
-  min-width: 0;
-  width: 100%;
-  text-overflow: ellipsis;
-}
-#flip {
-  width: 1.15rem;
-  height: 1.15rem;
-  accent-color: var(--blue);
-}
 code {
   overflow-wrap: anywhere;
 }
@@ -989,95 +974,9 @@ body.recording #elapsed::before {
   }
 }
 
-#data-dialog {
-  width: min(94vw, 39rem);
-}
-#data-dialog section + section {
-  margin-top: 1.35rem;
-  padding-top: 1.15rem;
-  border-top: 1px solid var(--line);
-}
-#archive-take,
-.folder-input input {
-  flex: 1;
-  width: 100%;
-  min-width: 0;
-  text-overflow: ellipsis;
-}
-#data-path {
-  color: var(--fg);
-  user-select: text;
-}
-#data-notice {
-  color: var(--accent);
-  position: sticky;
-  top: 0;
-  background: var(--soft);
-  padding: 0.65rem;
-  border-radius: 0.65rem;
-  z-index: 1;
-  line-height: 1.45;
-  max-height: 7rem;
-  overflow: auto;
-}
-#data-notice:empty {
-  display: none;
-}
-.disk-track {
-  height: 0.5rem;
-  overflow: hidden;
-  background: var(--track);
-  border-radius: 1rem;
-}
-.disk-track i {
-  height: 100%;
-  display: block;
-  background: var(--blue);
-}
-.disk-track.tight i {
-  background: var(--danger);
-}
-
-#runtime-dialog { width: min(94vw, 44rem); }
-#runtime-progress {
-  border-radius: 0.65rem;
-  padding: 0.7rem 0.9rem;
-  background: var(--soft);
-  color: var(--accent);
-  overflow-wrap: anywhere;
-}
-#runtime-progress.warning { color: var(--warn); background: var(--tip); }
-#module-list {
-  margin: 0.8rem 0;
-  display: grid;
-  gap: 0.7rem;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-#module-list section {
-  display: flex;
-  flex-direction: column;
-  padding: 0.8rem;
-  border-radius: 0.8rem;
-  border: 1px solid var(--line);
-}
-#module-list .row { align-items: start; margin: 0; }
-#module-list .row span { flex: none; font-size: 0.85rem; }
-.module-verified { color: var(--good); }
-.module-invalid, .module-missing { color: var(--warn); }
-.module-actions {
-  display: flex;
-  gap: 0.55rem;
-  margin-top: auto;
-  font-size: 0.93rem;
-}
-.config-actions button, .module-actions button { flex: 1; }
 #first-setup {
   white-space: nowrap;
   color: var(--accent);
   margin-left: auto;
   padding-block: 0.2em;
-}
-#motion-sync { accent-color: var(--blue); width: 1.15rem; height: 1.15rem; }
-@media (max-width: 600px) {
-  #module-list { grid-template-columns: minmax(0, 1fr); }
 }

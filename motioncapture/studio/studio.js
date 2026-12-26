@@ -107,6 +107,8 @@ function applyTheme(choice) {
   document.documentElement.dataset.theme = mode;
   playerTheme(mode);
   for (const name of ["light", "dark"]) $(name).setAttribute("aria-pressed", name === mode);
+  for (const name of ["light", "dark", "system"])
+    $(name === "system" ? name : "setting-" + name).setAttribute("aria-pressed", name === choice);
 }
 systemDark.addEventListener("change", () => {
   if (theme === "system") applyTheme(theme);
@@ -116,7 +118,21 @@ for (const name of ["light", "dark", "system"])
     applyTheme(name);
     await act("theme", { value: name });
   };
-$("settings").onclick = () => $("config").showModal();
+for (const mode of ["light", "dark"]) $("setting-" + mode).onclick = () => $(mode).click();
+$("settings").onclick = () => {
+  if (!state) return;
+  error = "";
+  $("config").showModal();
+  $("config").scrollTop = 0;
+};
+for (const button of all(".settings-back")) {
+  button.onclick = () => {
+    const runtime = button.closest("dialog").id === "runtime-dialog";
+    button.closest("dialog").close();
+    $("settings").click();
+    $(runtime ? "manage-runtime" : "manage-storage").focus();
+  };
+}
 $("quit").onclick = async () => {
   if (state.recording && !confirm("录制中退出将保留未完成的片段。确定退出？")) return;
   if (await act("exit")) {
@@ -292,7 +308,7 @@ function fillInventory(inventory) {
     label.append(input);
     $("ports").append(label);
   }
-  $("planned").textContent = "计划型号　" + inventory.planned_model + " · OV2720";
+  $("planned").textContent = "计划型号　" + inventory.planned_model + " · OV2720 · 1080p / 30 fps";
 }
 function modeLabel(mode) {
   return mode
@@ -713,6 +729,7 @@ function render(info) {
   playbackPanel(info);
   storagePanel(info);
   runtimePanel(info);
+  updatePanel(info);
   showNotice();
 }
 document.addEventListener("DOMContentLoaded", poll);

@@ -51,6 +51,7 @@ TESTS = {
         "test_pose.py",
         "test_initialization.py",
         "test_runtime.py",
+        "test_desktop_setup.py",
         "test_pipeline.py",
         "test_full_body.py",
         "test_workflow.py",
@@ -59,6 +60,7 @@ TESTS = {
         "test_pipeline.py::test_offline_player_and_marker_export",
         "test_full_body.py",
         "test_studio.py",
+        "test_updates.py",
         "test_blender.py",
     ],
 }

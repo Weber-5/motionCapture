@@ -3,6 +3,7 @@
 import ctypes
 import json
 import os
+import re
 import shutil
 from hashlib import file_digest
 from pathlib import Path
@@ -17,9 +18,10 @@ PACKAGES = json.loads(Path(__file__).with_name("cuda-windows.json").read_text("u
 RUNTIME = Path(".local/runtimes/cuda-12.6-cudnn-9.5.1")
 
 
-def driver():
+def hardware():
+    """Report a working CUDA driver and its first adapter, independent of the app edition."""
     if os.name != "nt":
-        return None
+        return None, None
     try:
         cuda = ctypes.WinDLL("nvcuda.dll", winmode=0x800)  # system32, never the current directory
         version, count = ctypes.c_int(), ctypes.c_int()
@@ -29,10 +31,46 @@ def driver():
             or cuda.cuDeviceGetCount(ctypes.byref(count))
             or count.value < 1
         ):
-            return None
-        return version.value
+            return None, None
     except (OSError, AttributeError):
-        return None
+        return None, None
+    name = ctypes.create_string_buffer(256)
+    device = ctypes.c_int()
+    try:
+        if not cuda.cuDeviceGet(ctypes.byref(device), 0) and not cuda.cuDeviceGetName(
+            name, len(name), device
+        ):
+            return version.value, name.value.decode("utf-8", errors="replace")
+    except (OSError, AttributeError):
+        pass
+    return version.value, None
+
+
+def _install_roots(variable, pattern):
+    """Only inspect local, explicitly configured or standard NVIDIA install locations."""
+    configured = os.environ.get(variable)
+    if configured:
+        path = Path(configured)
+        if path.is_absolute() and not path.drive.startswith("\\"):
+            yield path
+    if os.name == "nt":
+        base = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        yield from sorted(base.glob(pattern), reverse=True)
+
+
+def toolkits():
+    found = {}
+    for path in _install_roots("CUDA_PATH", "NVIDIA GPU Computing Toolkit/CUDA/v*"):
+        if not (path / "bin/nvcc.exe").is_file():
+            continue
+        try:
+            raw = json.loads((path / "version.json").read_text("utf-8"))["cuda"]["version"]
+        except (OSError, ValueError, KeyError, TypeError):
+            raw = path.name.lstrip("v")
+        match = re.fullmatch(r"([0-9]+\.[0-9]+)(?:\.[0-9]+)*", str(raw))
+        if match:
+            found[path / "bin"] = match[1]
+    return found
 
 
 def _files():
@@ -70,6 +108,43 @@ def checked_directory():
     if not valid_runtime():
         raise ValueError("CUDA 组件不完整或校验失败。请在设置中下载或离线导入 GPU 组件。")
     return RUNTIME.resolve()
+
+
+def system_runtime(bins, *, hashes=True):
+    """Allow a complete matching Toolkit/cuDNN install without relying on PATH."""
+    cuda, cudnn = {}, {}
+    for _, _, meta, name in _files():
+        if name.endswith(".dll"):
+            (cudnn if name.startswith("cudnn") else cuda)[name] = meta
+
+    def matches(folder, manifest):
+        try:
+            return bool(manifest) and all(
+                (folder / name).is_file()
+                and (folder / name).stat().st_size == meta["bytes"]
+                and (not hashes or _verified(folder / name, meta["sha256"]))
+                for name, meta in manifest.items()
+            )
+        except OSError:
+            return False
+
+    for cuda_bin in bins:
+        candidates = [cuda_bin]
+        for base in _install_roots("CUDNN_PATH", "NVIDIA/CUDNN/v9*"):
+            candidates.extend([base / "bin", *sorted(base.glob("bin/12*"))])
+        for dnn_bin in candidates:
+            if matches(dnn_bin, cudnn) and matches(cuda_bin, cuda):
+                return list(dict.fromkeys([cuda_bin.resolve(), dnn_bin.resolve()]))
+    return []
+
+
+def checked_directories():
+    try:
+        return [checked_directory()]
+    except ValueError:
+        if dirs := system_runtime(toolkits()):
+            return dirs
+        raise
 
 
 def prepare_gpu(folder, progress):

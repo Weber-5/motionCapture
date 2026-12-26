@@ -3,16 +3,17 @@
 const gigabytes = (value) => (value / 1e9).toFixed(1) + " GB";
 let choosingDirectory = false;
 function storagePanel(info) {
-  if (!$("data-dialog").open) return;
   const { capacity, storage, job } = info;
+  $("storage-note").textContent = storage.error ? "目录不可用" : "可用 " + gigabytes(capacity.free_bytes);
+  if (!$("data-dialog").open) return;
   const busy = !!job || !!info.recording || choosingDirectory;
   const preview = Object.keys(info.views).length > 0;
   const valid = !storage.error;
-  $("data-current").textContent = info.simulated ? "当前模拟数据目录" : "当前实验数据目录";
+  $("data-current").textContent = info.simulated ? "模拟数据" : "实验数据";
   $("data-path").textContent = storage.root;
   $("data-volume").textContent = valid
     ? "可用 " + gigabytes(capacity.free_bytes) + " / " + gigabytes(capacity.total_bytes) +
-      (capacity.remaining_s === null ? " · 连接四路后估计时长" :
+      (capacity.remaining_s === null ? "" :
         " · " + (capacity.bytes_per_second / 1e6).toFixed(1) + " MB/s · 约 " + formatClock(capacity.remaining_s))
     : storage.error;
   const bar = $("data-dialog").querySelector(".disk-track");
@@ -20,8 +21,8 @@ function storagePanel(info) {
   bar.classList.toggle("tight", !capacity.enough);
   bar.firstElementChild.style.width = (100 * (1 - capacity.free_bytes / (capacity.total_bytes || 1))) + "%";
   $("data-tip").textContent = preview
-    ? "请先在设备连接中关闭预览，再切换目录。"
-    : "文件将保存在所选目录下的 " + storage.mode + " 文件夹。切换不会移动或删除原数据。";
+    ? "关闭预览后可切换目录。"
+    : "使用 " + storage.mode + " 子目录，原数据不移动。";
   $("data-open").disabled = !valid;
   for (const id of ["data-apply", "data-destination", "data-reset", "data-choose"])
     $(id).disabled = busy || preview;
@@ -29,21 +30,29 @@ function storagePanel(info) {
     $(id).disabled = busy || !valid;
   $("archive-cancel").hidden = job?.kind !== "archive";
   $("archive-start").hidden = job?.kind === "archive";
-  $("data-notice").textContent = error || job?.label || info.notice || (info.recording ? "正在录制" : "");
+  $("data-apply").disabled ||= !$("data-destination").value.trim();
+  $("archive-start").disabled ||= !$("archive-directory").value.trim();
+  const feedback = info.feedback?.kind === "archive" ? info.feedback : null;
+  $("data-notice").textContent = error || (job?.kind === "archive" ? job.label : feedback?.message) || "";
+  $("data-notice").classList.toggle("warning", !!(error || feedback?.failed));
 }
 
 $("manage-storage").onclick = () => {
   $("config").close();
-  $("data-destination").value = state.storage.root;
+  error = "";
+  $("data-destination").value = "";
   $("data-recent").replaceChildren(...state.storage.recent.map((folder) => new Option(folder, folder)));
   $("archive-take").replaceChildren(
-    new Option("整个目录 · 全部已完成数据", ""),
+    new Option("全部已完成数据", ""),
     ...Object.entries(state.history).map(([id, take]) => new Option(take.trial + " · " + id, id)),
   );
   $("archive-take").value = state.completed.motion?.id || "";
   $("data-dialog").showModal();
+  $("data-dialog").scrollTop = 0;
   storagePanel(state);
 };
+for (const id of ["archive-directory", "data-destination"])
+  $(id).oninput = () => storagePanel(state);
 
 async function chooseDirectory(field) {
   if (choosingDirectory) return;

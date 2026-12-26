@@ -54,6 +54,10 @@ $("history").onclick = () => {
   $("library").showModal();
 };
 async function startAnalysis(demo) {
+  if (missingComponents(demo).length) {
+    showRuntime(demo ? "demo" : "solve");
+    return;
+  }
   if (demo) {
     $("config").close();
     if (page !== "record") {

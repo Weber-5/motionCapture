@@ -5,6 +5,7 @@ import math
 import shutil
 import threading
 from contextlib import chdir
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import numpy as np
@@ -130,10 +131,27 @@ def studio(run):
 
                 expect(page.locator("#simulation")).to_be_visible()
                 click("设置")
+                expect(page.locator("#app-version")).to_contain_text(station.runtime["version"])
+                with patch("motioncapture.updates.fetch_release", return_value="v99.1.0"):
+                    click("检查更新")
+                    expect(page.locator("#update-message")).to_contain_text("v99.1.0")
+                    expect(button("前往 GitHub")).to_be_visible()
+                    shot("update-fixture")
+                click("关闭设置")
+                expect(page.locator("#update-banner")).to_be_visible()
+                click("稍后")
+                expect(page.locator("#update-banner")).to_be_hidden()
+                click("设置")
                 click("环境与模型")
                 expect(page.locator("#module-list")).to_contain_text("基础人体")
                 expect(page.locator("#environment")).to_contain_text("ONNX Runtime")
+                expect(button("导入离线包")).to_be_visible()
+                click("管理")
+                expect(button("基础人体 离线导入")).to_be_visible()
+                click("完成")
                 shot("components")
+                click("返回设置")
+                click("环境与模型")
                 click("关闭环境与模型")
                 click("设置")
                 click("数据目录与归档")
@@ -342,7 +360,7 @@ def studio(run):
                         click("设置")
                         profiles.select_option(choice)
                         page.locator("#provider").select_option(run.device)
-                        click("解析已缓存的公开样例")
+                        click("解析公开样例")
                         expect(button("取消解析")).to_be_visible()
                         expect(button("取消解析")).to_be_hidden(timeout=600000)
                         require(not station.notice, station.notice)

@@ -11,6 +11,7 @@ import numpy as np
 from . import __version__, assets, cuda_runtime, devices
 from .pose import WholeBody
 from .storage import _absolute
+from .workflow import Cancelled
 
 
 def _assets(group):
@@ -52,15 +53,19 @@ def inventory(*, verify=False):
         providers, ort_version = [], None
     desktop = bool(getattr(sys, "frozen", False))
     gpu = "CUDAExecutionProvider" in providers
-    driver = cuda_runtime.driver() if gpu else None
+    driver, adapter = cuda_runtime.hardware()
+    toolkits = cuda_runtime.toolkits()
     managed = gpu and desktop
-    valid = False
+    source = "python" if gpu and not desktop else None
     modules = {group: _inspect(group, verify) for group in ("basic", "anatomy", "demo")}
     if managed:
-        valid = cuda_runtime.valid_runtime(hashes=verify)
+        if cuda_runtime.valid_runtime(hashes=verify):
+            source = "managed"
+        elif cuda_runtime.system_runtime(toolkits):
+            source = "system"
         modules["gpu"] = (
             ("verified" if verify else "present")
-            if valid
+            if source
             else ("invalid" if cuda_runtime.RUNTIME.exists() else "missing")
         )
     codecs = all(name in av.codecs_available for name in ("mjpeg", "h264", "hevc"))
@@ -76,8 +81,11 @@ def inventory(*, verify=False):
         "codecs": codecs,
         "cpu": "CPUExecutionProvider" in providers,
         "cuda_build": gpu,
+        "adapter": adapter,
+        "toolkit": next(iter(toolkits.values()), None),
+        "gpu_source": source,
         "driver": driver,
-        "cuda": bool(driver and driver >= 12000 and (not managed or valid)),
+        "cuda": bool(driver and driver >= 12000 and source),
         "modules": modules,
         "cache": str(assets.MODEL_DIR.parent.resolve()),
         "probe": None,
@@ -144,23 +152,68 @@ def prepare(group, directory, progress):
         progress(f"已校验 {dest.name}")
 
 
+def import_bundle(directory, modules, progress):
+    """Import complete groups from one selected offline kit without any online fallback."""
+    folder = _absolute(directory)
+    if not folder.is_dir():
+        raise ValueError("请选择离线包文件夹。")
+    matched = []
+    for group in modules:
+        if group == "gpu":
+            files = [folder / pkg["filename"] for pkg in cuda_runtime.PACKAGES]
+            found = all(file.is_file() for file in files)
+        else:
+            paths = [dest.relative_to(assets.MODEL_DIR.parent) for dest, *_ in _assets(group)]
+            found = all(
+                (folder / path).is_file() or (folder / Path(*path.parts[1:])).is_file()
+                for path in paths
+            )
+        if found:
+            matched.append(group)
+    if not matched:
+        raise ValueError("未找到完整组件，请选择包含模型、样例或运行库的目录。")
+    for group in matched:
+        if modules[group] != "verified":
+            prepare(group, str(folder), progress)
+    return matched
+
+
 def manage(operation, group, directory, device, anatomy, progress):
-    if operation == "prepare":
+    imported = []
+    if operation == "prepare" and group == "bundle":
+        imported = import_bundle(directory, inventory(verify=True)["modules"], progress)
+    elif operation == "prepare":
         prepare(group, directory, progress)
     elif operation != "verify":
         raise ValueError("请选择下载、导入或自检")
     progress("正在检查本地文件")
     report = inventory(verify=True)
+    if imported:
+        report["imported"] = imported
     if operation == "verify":
         if report["modules"]["basic"] != "verified":
-            report["probe"] = {"error": "基础模型未就绪，请先下载或离线导入。"}
+            report["probe"] = {"error": "请先安装基础模型。"}
         elif anatomy and report["modules"]["anatomy"] != "verified":
-            report["probe"] = {"error": "请先准备 SynthPose-B 或选择基础骨架。"}
+            report["probe"] = {"error": "请安装解剖模型，或选用 133 点。"}
         elif device == "cuda" and not report["cuda"]:
-            report["probe"] = {"error": "GPU 未就绪，请检查驱动与 GPU 组件，或选择 CPU。"}
+            if not report["cuda_build"]:
+                reason = "启用 CUDA 需要 NVIDIA 版。"
+            elif (report["driver"] or 0) < 12000:
+                reason = "请检查显卡和 NVIDIA 驱动，需支持 CUDA 12。"
+            else:
+                reason = "请安装或修复 NVIDIA 运行库。"
+            report["probe"] = {"error": reason}
         else:
             try:
                 report["probe"] = probe(device, anatomy, progress)
-            except (OSError, RuntimeError, ValueError) as exc:
-                report["probe"] = {"error": f"测试未通过，请检查推理后端和依赖。{exc}"}
+            except Cancelled:
+                raise
+            except Exception as exc:  # noqa: BLE001 - ORT providers raise custom exception types
+                reason = (
+                    "CUDA 自检失败，检查驱动和运行库，或改用 CPU。"
+                    if device == "cuda"
+                    else "CPU 自检失败，请检查模型和运行环境。"
+                )
+                report["probe"] = {"error": reason, "detail": str(exc)[:600]}
+        report["probe"].update(device=device, anatomy=anatomy)
     return report

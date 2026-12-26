@@ -1,0 +1,324 @@
+/* Dialog sizing stays independent of the camera grid's viewport-based type scale. */
+.settings-panel {
+  --pad: 22px;
+  --blue: #165ee3;
+  --success: #097449;
+  --space: 16px;
+  width: min(94vw, 548px);
+  max-height: calc(100dvh - 32px);
+  padding: 0 var(--pad) var(--space);
+  border-radius: 18px;
+  box-shadow: 0 24px 72px #09153230, 0 2px 10px #09153214;
+  font-size: 15px;
+  font-weight: 500;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+[data-theme="dark"] .settings-panel { --success: #76e6af; }
+.settings-panel::backdrop { background: #111b3059; }
+.settings-panel .dialog-title {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--panel);
+  margin: 0 0 var(--space);
+  padding: 14px 0;
+  gap: 8px;
+}
+.settings-panel .dialog-title h2 { flex: 1; font-size: 19px; }
+.settings-panel .dialog-title button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-color: transparent;
+  border-radius: 10px;
+  color: var(--muted);
+  background: transparent;
+  padding: 0;
+  font-size: 24px;
+}
+.settings-panel .dialog-title button:hover { background: var(--field); }
+.settings-back { margin-left: -8px; }
+.settings-panel :where(button, select, input:not([type="checkbox"])) {
+  border-radius: 9px;
+  min-width: 0;
+  min-height: 36px;
+  line-height: 1.45;
+}
+.settings-panel button { white-space: nowrap; }
+.settings-panel :is(select, input:not([type="checkbox"])) {
+  background: var(--field);
+  padding: 7px 10px;
+  font-size: 14px;
+  text-overflow: ellipsis;
+}
+.settings-panel p, .settings-panel small, .settings-panel summary {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.55;
+}
+.settings-panel small { display: block; }
+.settings-panel h3 { font-size: 15px; margin: 0; }
+.settings-panel :is(h2, h3, strong) { font-weight: 650; }
+.settings-panel .text-action, #update-banner button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 4px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+}
+#runtime-dialog .panel-heading h3 { margin-right: auto; }
+.settings-panel .text-action:not(:disabled):hover, #update-banner button:hover {
+  background: var(--soft);
+  border-color: transparent;
+  text-decoration: underline;
+}
+.config-actions {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.config-actions button {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 13px 14px;
+  background: var(--field);
+  text-align: left;
+  font-weight: 600;
+  border-radius: 12px;
+  white-space: normal;
+}
+.config-actions button::after {
+  content: "";
+  flex: none;
+  margin-left: auto;
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  border: solid var(--muted);
+  border-width: 1.6px 1.6px 0 0;
+}
+.config-actions svg {
+  flex: none;
+  color: var(--accent);
+  width: 23px;
+  height: 23px;
+}
+.config-actions small { margin-top: 2px; font-size: 12px; }
+.preference-list { margin: var(--space) 0; }
+.preference, .toggles, .updates, .panel-heading, .runtime-intro, #update-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.preference { min-height: 48px; }
+.preference > :is(select, .segmented) { width: 58%; min-width: 0; }
+.preference-theme { gap: 2px; padding: 3px; border-radius: 10px; }
+.preference-theme button {
+  flex: 1;
+  font-weight: 500;
+  font-size: 14px;
+  min-height: 32px;
+  padding: 3px 6px;
+  border-radius: 8px;
+}
+.preference-theme button:first-child { flex: 1.3; }
+.preference-theme button[aria-pressed="true"] { color: var(--accent); font-weight: 600; }
+.toggles {
+  gap: 22px;
+  margin-block: 11px;
+  padding-block: 5px;
+  border-block: 1px solid var(--line);
+}
+.toggles label, .updates label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  cursor: pointer;
+}
+.toggles label { flex: 1; justify-content: space-between; }
+.toggles label + label { padding-left: 22px; border-left: 1px solid var(--line); }
+.switch {
+  appearance: none;
+  width: 37px;
+  height: 22px;
+  margin: 0;
+  padding: 3px;
+  border-radius: 24px;
+  border: none;
+  background: #8893a9;
+  flex: none;
+  cursor: pointer;
+}
+.switch::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px #11203942;
+}
+.switch:checked { background: var(--blue); }
+.switch:checked::before { transform: translateX(15px); }
+.switch:disabled { cursor: default; }
+.preference-actions, .folder-input, .module-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.preference-actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 42px;
+  padding-inline: 18px;
+}
+.preference-actions svg, #import-bundle svg { width: 17px; height: 17px; }
+#demo { flex: 1; font-weight: 600; }
+#quit:not(:disabled):hover { border-color: var(--danger); color: var(--danger); }
+.updates {
+  margin-top: var(--space);
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--muted);
+}
+.updates label { margin-left: auto; gap: 8px; }
+#update-result, #runtime-progress, #data-notice {
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--soft);
+  color: var(--accent);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  max-height: 8em;
+  overflow: auto;
+}
+#update-result { margin-top: 6px; }
+#release-page { color: var(--accent); font-weight: 600; }
+#update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  padding: 3px 12px;
+  gap: 12px;
+  background: var(--soft);
+  font-size: 14px;
+}
+#update-banner #update-later { color: var(--muted); font-weight: 400; }
+#runtime-dialog, #data-dialog { width: min(94vw, 610px); }
+.runtime-intro, .disk-summary {
+  background: var(--field);
+  border-radius: 12px;
+  padding: 13px 16px;
+}
+.runtime-intro > div { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.runtime-intro span { color: var(--muted); font-size: 13px; }
+#probe-device { font-weight: 600; color: var(--accent); }
+#run-probe { flex: none; }
+#runtime-progress:empty, #data-notice:empty, #capability:empty { display: none; }
+#runtime-progress { margin-top: 10px; }
+#data-notice { margin-bottom: 12px; }
+.settings-panel :is(#runtime-progress, #update-result, #data-notice).warning {
+  color: var(--warn);
+  background: var(--tip);
+}
+.panel-heading { margin: 11px 0 6px; }
+#module-list section {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 14px;
+  padding: 13px 0;
+  border-top: 1px solid var(--line);
+}
+.module-label small { margin-top: 2px; }
+.module-status { font-size: 13px; white-space: nowrap; color: var(--muted); }
+.module-status::before {
+  content: "";
+  background: currentColor;
+  display: inline-block;
+  margin-right: 6px;
+  width: 6px;
+  height: 6px;
+  vertical-align: 2px;
+  border-radius: 50%;
+}
+.module-present, .module-verified { color: var(--success); }
+.module-invalid { color: var(--warn); }
+.module-actions button { padding-inline: 13px; font-size: 14px; }
+.module-actions button:first-child { color: var(--accent); }
+#module-list.compact section { grid-template-columns: minmax(0, 1fr) auto; padding: 11px 0; }
+#module-list.compact .module-actions { display: none; }
+#module-list.compact .module-status { grid-row: auto; }
+#module-list.compact .module-label { display: flex; align-items: baseline; gap: 10px; }
+.settings-info { margin-top: 0; padding-top: 13px; border-top: 1px solid var(--line); }
+.settings-info summary { font-size: 14px; }
+.settings-info p { margin-top: 6px; user-select: text; }
+.disk-summary .panel-heading { margin: -5px 0 1px; }
+#data-path { color: var(--fg); user-select: text; font-size: 14px; }
+.disk-track { margin: 12px 0 7px; height: 6px; background: var(--track); border-radius: 8px; }
+.disk-track i { height: 100%; display: block; background: var(--blue); border-radius: inherit; }
+.disk-track.tight i { background: var(--danger); }
+.storage-options { padding-block: var(--space) 4px; }
+.storage-options + .storage-options { margin-top: 13px; border-top: 1px solid var(--line); }
+.storage-options .panel-heading { margin: 0 0 9px; font-weight: 600; }
+#archive-take { max-width: 65%; font-weight: 500; }
+.folder-input input { flex: 1; width: 100%; }
+.folder-input button { flex: none; font-size: 14px; }
+#data-apply { color: var(--accent); }
+.storage-options p { margin-top: 7px; }
+.archive-options .wide { margin-top: 14px; }
+@media (prefers-reduced-motion: no-preference) {
+  .switch, .settings-panel button { transition: background-color 150ms, border-color 150ms; }
+  .switch::before { transition: transform 150ms; }
+}
+@media (max-height: 680px) {
+  .settings-panel { --space: 10px; }
+  .settings-panel .dialog-title { padding-block: 9px; }
+  #module-list section { padding-block: 9px; }
+}
+@media (max-width: 540px) {
+  .settings-panel { --pad: 15px; --space: 12px; }
+  .config-actions, .toggles { gap: 8px; }
+  .config-actions button { padding: 10px; gap: 6px; font-size: 14px; }
+  .config-actions button::after { display: none; }
+  .config-actions svg { width: 18px; height: 18px; }
+  .preference > :is(select, .segmented) { width: 66%; }
+  .preference-theme button { font-size: 13px; padding-inline: 1px; }
+  .toggles label + label { padding-left: 12px; }
+  .preference-actions button { padding-inline: 10px; }
+  .updates { flex-wrap: wrap; gap: 4px 8px; }
+  .updates label { gap: 5px; }
+  .runtime-intro { padding: 12px; }
+  #module-list section { gap: 5px; grid-template-columns: 1fr auto; }
+  .module-status { grid-row: 2; }
+  .module-actions { grid-row: 1 / span 2; grid-column: 2; gap: 6px; }
+  .module-actions button, .folder-input button { padding-inline: 9px; }
+  #module-list.compact .module-label { display: block; }
+  .folder-input { gap: 6px; }
+}
+@media (max-width: 380px) {
+  .config-actions svg, .preference-actions svg { display: none; }
+  .preference-theme button:first-child { flex: 1.8; }
+  .updates span { width: 100%; }
+  .updates label { margin-left: 0; }
+  #archive-take { max-width: 61%; }
+}
+@media (forced-colors: active) {
+  .switch { appearance: auto; }
+  .switch::before { display: none; }
+}

@@ -40,7 +40,7 @@ def desktop(simulate):
 
     root = Path(".local") / ("studio-simulated" if simulate else "studio")
     station = Station(root, simulate)
-    with OperatorServer(station) as server:
+    with OperatorServer(station, check_updates=True) as server:
 
         def monitor():
             while not closing.is_set():

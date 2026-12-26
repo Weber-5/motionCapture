@@ -92,20 +92,20 @@ _STD = np.array([58.395, 57.12, 57.375], dtype=np.float32)
 
 def _cuda_on_windows():
     if getattr(sys, "frozen", False):
-        from .cuda_runtime import checked_directory
+        from .cuda_runtime import checked_directories
 
-        directory = checked_directory()
-        os.environ["PATH"] = str(directory) + os.pathsep + os.environ.get("PATH", "")
-        return [os.add_dll_directory(str(directory))]
-    # Process-local only. The CUDA 12 toolkit supplies cudart and cuFFT.
-    root = Path(sys.prefix) / "Lib" / "site-packages" / "nvidia"
-    paths = [root / lib / "bin" for lib in ("cudnn", "cublas")]
-    if os.getenv("CUDA_PATH"):
-        paths.append(Path(os.environ["CUDA_PATH"]) / "bin")
-    os.environ["PATH"] = os.pathsep.join(
-        [str(p) for p in paths if p.is_dir()] + [os.environ["PATH"]]
-    )
-    return [os.add_dll_directory(str(p)) for p in paths if p.is_dir()]
+        paths = checked_directories()
+    else:
+        # Process-local only. The CUDA 12 toolkit supplies cudart and cuFFT.
+        from .cuda_runtime import toolkits
+
+        root = Path(sys.prefix) / "Lib" / "site-packages" / "nvidia"
+        paths = [root / lib / "bin" for lib in ("cudnn", "cublas")]
+        paths.extend(path for path, ver in toolkits().items() if ver.startswith("12."))
+    bins = [str(p) for p in paths if p.is_dir()]
+    old = os.environ.get("PATH", "").split(os.pathsep)
+    os.environ["PATH"] = os.pathsep.join(bins + [d for d in old if d and d not in bins])
+    return [os.add_dll_directory(p) for p in bins]
 
 
 def _crop(image, box, *, anatomy=False):

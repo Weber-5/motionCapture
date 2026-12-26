@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "motioncapture-desktop"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "rfd",
  "serde_json",

@@ -41,6 +41,14 @@ ANATOMY_URL = (
 )
 
 
+class MissingAsset(ValueError):
+    """Preserve CLI recovery commands for scripts while giving Studio a short message."""
+
+    def __init__(self, label, command):
+        self.hint = f"{label}缺失或校验失败，请在「环境与模型」中重新准备。"
+        super().__init__(f"{self.hint}也可运行 python -m motioncapture fetch{command}")
+
+
 def _verify(path, expected):
     with path.open("rb") as stream:
         if file_digest(stream, "sha256").hexdigest() != expected:
@@ -58,9 +66,8 @@ def checked_models(anatomy=False):
             _verify(MODEL_DIR / file, sha)
         except (OSError, ValueError) as exc:
             extra = " --anatomy" if anatomy else ""
-            raise ValueError(
-                f"{file} 缺失或校验失败。请在设置中管理模型，或移走异常文件后运行 python -m motioncapture fetch{extra}"
-            ) from exc
+            label = "解剖模型" if file == "synthpose.onnx" else "基础模型"
+            raise MissingAsset(label, extra) from exc
     return {labels[k]: {"filename": k, "sha256": v} for k, v in expected.items()}
 
 
@@ -69,9 +76,7 @@ def checked_demo():
         try:
             _verify(DEMO / file, digest)
         except (OSError, ValueError) as exc:
-            raise ValueError(
-                "公开样例缺失或校验失败，请检查缓存并运行 python -m motioncapture fetch --demo"
-            ) from exc
+            raise MissingAsset("公开样例", " --demo") from exc
 
 
 def transfer(source, stream, progress=None, *, limit=1024**3):
