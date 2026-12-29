@@ -4,6 +4,16 @@ Windows 单人四机位动捕。采集时查看视频，停止录制后在本机
 
 桌面版使用 Tauri 2 和 WebView2，Python Sidecar 承担采集调度、标定、推理和三维解算。原生应用通过私有管道管理本机服务，退出时统一释放设备。主窗口意外终止时，Windows 作业对象会一并回收 Sidecar 和所属采集进程。
 
+**本分支为 0.3.2。** 支持从已有镜头录像恢复进度、只补拍指定镜头、放好地面板后自动拍摄。请使用本分支的源码或由它构建的安装包体验。下方 0.3.0 下载链接对应已公开的旧版。
+
+| 任务 | 说明 |
+| --- | --- |
+| 安装、离线准备、找回实验目录 | [Windows 使用说明](docs/windows.md) |
+| 连接手机与 USB 混合机位 | [手机连接与重连](docs/rng-lens.md) |
+| 镜头补拍、地面标定、机位复核 | [标定操作与排查](docs/intrinsics.md) |
+| 选择三维解算方法、检查误差 | [三维重建](docs/reconstruction.md) · [现场验收记录单](docs/field-checklist.md) |
+| 验证源码、构建安装程序 | [验证步骤](.codex/skills/verify-motioncapture/features/README.md) · [桌面版构建](desktop/README.md) · [版本记录](CHANGELOG.md) |
+
 ## Windows 11 x64 安装
 
 从 [v0.3.0 发行页](https://github.com/Weber-5/motionCapture/releases/tag/v0.3.0) 选择一个版本。安装程序包含桌面窗口、Python 环境、视频处理库、USB 采集器和 WebView2 离线安装程序。无需安装 Python、Blender 或 Visual Studio。安装包未签名，下载后请用发行页的 `SHA256SUMS.txt` 核对文件。
@@ -16,8 +26,6 @@ Windows 单人四机位动捕。采集时查看视频，停止录制后在本机
 1. 从开始菜单打开 **MotionCapture (Simulation)** 体验四台虚拟相机，或打开 **MotionCapture** 选择真实来源。只有连接预览后才会打开指定相机。
 2. 在 **设置 → 数据目录与归档** 选择实验数据盘，然后在 **环境与模型** 准备基础模型。可选解剖模型和公开样例。支持联网下载和离线导入。应用会校验文件摘要。0.3.1 起，在「设置」底部可关闭自动检查更新，组件下载仍需手动确认。
 3. 选择推理设备和 133 或 168 点人体模型，在「环境与模型」点击 **运行自检**。通过后用「解析公开样例」检查回放与导出，再开始自己的实验。
-
-[安装、离线准备和升级](docs/windows.md) · [版本记录](CHANGELOG.md) · [待验实机步骤](docs/field-checklist.md) · [构建说明](desktop/README.md)
 
 本软件使用 LGPL 2.1 或更高版本许可的 [FFmpeg 动态库](https://ffmpeg.org/)，[对应源码和重建脚本](https://github.com/Weber-5/motionCapture/releases/download/v0.3.0/MotionCapture-0.3.0-video-sources.zip)随版本提供。自有代码采用 [MIT](LICENSE)。详见[第三方许可与模型来源](THIRD_PARTY.md)。
 

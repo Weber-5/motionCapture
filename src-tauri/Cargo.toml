@@ -1,6 +1,6 @@
 [package]
 name = "motioncapture-desktop"
-version = "0.3.1"
+version = "0.3.2"
 description = "MotionCapture local four-camera workstation"
 authors = ["Weber-5"]
 edition = "2021"
