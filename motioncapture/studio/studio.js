@@ -224,7 +224,7 @@ async function preview(tile) {
               : null;
           tile.polygon.setAttribute("points", board ? board.outline.map((p) => p.join(",")).join(" ") : "");
           tile.corners.hidden = !board || !tile.sweep.hidden;
-          if (board) tile.corners.textContent = board.corners + " 个角点";
+          if (board) tile.corners.textContent = board.warning || board.corners + " 个角点";
           tile.placeholder.hidden = true;
           image.hidden = false;
           tile.frames++;

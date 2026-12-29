@@ -95,18 +95,74 @@ def _detectors(lens):
     return make_detector(1), make_detector(2) if lens is not None else None
 
 
+class TileLayoutError(ValueError):
+    """The two diagonals encode different orientations of the same printed board."""
+
+
+def _check_floor_tiles(markers, ids):
+    # On this even 8 x 6 board a half turn exchanges tag i with 23-i.
+    # Diagnose an assembly error only when one diagonal turned by 180 degrees
+    # explains the decoded tag corners across both halves. Never infer world axes.
+    if ids is None or len(ids) < 6:
+        return
+    ideal = np.asarray(BOARD.getObjPoints())[:, :, :2]
+    indices = ids.ravel()
+    valid = (indices >= 0) & (indices < len(ideal))
+    indices = indices[valid]
+    if len(indices) < 6 or len(np.unique(indices)) != len(indices):
+        return
+    measured = np.asarray(markers).reshape(-1, 4, 2)[valid]
+    x, y = ideal[indices].mean(axis=1).T
+    diagonal = (x < COLS * SQUARE / 2) == (y < ROWS * SQUARE / 2)
+    if min(diagonal.sum(), (~diagonal).sum()) < 2:
+        return
+    target = ideal[indices].copy()
+    target[diagonal] = np.roll(ideal[len(ideal) - 1 - indices[diagonal]], 2, axis=1)
+    target = target.reshape(-1, 2)
+    observed = measured.reshape(-1, 2)
+    transform, _ = cv2.findHomography(target, observed)
+    if transform is None or not np.isfinite(transform).all():
+        return
+    predicted = cv2.perspectiveTransform(target[None], transform)[0]
+    side = np.median(np.linalg.norm(measured - np.roll(measured, 1, axis=1), axis=2))
+    residual = np.linalg.norm(predicted - observed, axis=1).reshape(-1, 4)
+    matched = np.median(residual, axis=1) <= max(2.5, side * 0.18)
+    if matched.mean() >= 0.85 and matched[diagonal].sum() >= 2 and matched[~diagonal].sum() >= 2:
+        raise TileLayoutError(
+            "地面板拼接方向不一致。请按上排 1、2，下排 3、4 拼接，文字同向，+Y 朝前。"
+        )
+
+
+def _coherent_view(view):
+    """Reject a remote corner from a second board, allowing ordinary lens distortion."""
+    objects, pixels = view
+    if len(objects) < 10:
+        return False
+    plane = np.ascontiguousarray(objects[:, :2], dtype=np.float32)
+    h, inliers = cv2.findHomography(plane, pixels, cv2.RANSAC, 4.0)
+    if h is None or inliers is None or inliers.sum() < 8:
+        return False
+    projected = cv2.perspectiveTransform(plane[None], h)[0]
+    extent = np.ptp(pixels[inliers.ravel() != 0], axis=0).max()
+    return bool(np.max(np.linalg.norm(projected - pixels, axis=1)) <= max(24, extent * 0.1))
+
+
 def _detect(gray, detectors):
     detector, fallback = detectors
-    corners, ids, _, _ = detector.detectBoard(gray)
+    corners, ids, markers, marker_ids = detector.detectBoard(gray)
+    if fallback is not None:
+        _check_floor_tiles(markers, marker_ids)
     if fallback is not None and (ids is None or len(ids) < 10):
         # Distant tags can fall below the native detector's pixel threshold.
         large = cv2.resize(gray, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-        corners, ids, _, _ = fallback.detectBoard(large)
+        corners, ids, markers, marker_ids = fallback.detectBoard(large)
+        _check_floor_tiles(markers, marker_ids)
         if corners is not None:
             corners = (corners + 0.5) * 0.5 - 0.5
     if ids is None or len(ids) < 10 or BOARD.checkCharucoCornersCollinear(ids):
         return None
-    return BOARD.getChessboardCorners()[ids.ravel()], corners.reshape(-1, 2)
+    view = BOARD.getChessboardCorners()[ids.ravel()], corners.reshape(-1, 2)
+    return view if _coherent_view(view) else None
 
 
 def board_outline(jpeg, lens=None):
@@ -114,7 +170,10 @@ def board_outline(jpeg, lens=None):
     gray = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
     if gray is None:
         return None
-    detected = _detect(gray, _detectors(lens))
+    try:
+        detected = _detect(gray, _detectors(lens))
+    except TileLayoutError:
+        return {"corners": 0, "outline": [], "warning": "拼板方向有误，请检查四页顺序"}
     return outline(detected)
 
 
@@ -142,7 +201,10 @@ def _board_views(path, *, stride, limit, lens=None, varied=False, progress=None)
         if size and size != image.shape[1::-1]:
             raise ValueError(f"Resolution changed in {path}")
         size = image.shape[1::-1]
-        found = _detect(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), detectors)
+        try:
+            found = _detect(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), detectors)
+        except TileLayoutError as exc:
+            raise TileLayoutError(f"{path.parent.name}: {exc}") from exc
         if found is None:
             continue
         if varied and views:
@@ -239,6 +301,8 @@ def estimate_lens(size, views, square_mm):
 
 
 def fit_views(name, size, views, square_mm):
+    # Also validate previously recorded samples before solving old captures.
+    views = [view for view in views if _coherent_view(view)]
     if len(views) < 12:
         raise ValueError(
             f"{name}: 仅 {len(views)} 个有效视图，至少需要 12 个，请移动标定板并重拍镜头标定"
