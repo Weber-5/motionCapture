@@ -164,9 +164,8 @@ def refine_motion_clocks(tracks, clocks, check=None):
         if abs(shift) > RADIUS:
             return reject("推算偏移超出可复核范围")
         ref, candidate = cost[RADIUS], np.interp(shift, LAGS, cost)
-        if (
-            candidate > ref + max(0.25, ref * 0.05)
-            or np.interp(shift, LAGS, absolute) > min(18, absolute[RADIUS] + 0.5)
+        if candidate > ref + max(0.25, ref * 0.05) or np.interp(shift, LAGS, absolute) > min(
+            18, absolute[RADIUS] + 0.5
         ):
             return reject("保留片段中有机位误差增大")
         before.append(ref)

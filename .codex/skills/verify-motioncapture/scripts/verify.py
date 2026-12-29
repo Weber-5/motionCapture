@@ -31,6 +31,8 @@ TESTS = {
     "02": ["test_rig.py", "test_devices.py", "test_studio.py", "test_phone.py", "test_rng_lens.py"],
     "03": ["test_recording.py", "test_rig.py", "test_storage.py"],
     "04": [
+        "test_calibration_resume.py",
+        "test_floor_tiles.py",
         "test_usb_calibration.py",
         "test_sweep.py",
         "test_placement.py",

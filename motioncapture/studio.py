@@ -34,6 +34,7 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/studio.css": ("studio.css", "text/css; charset=utf-8"),
     "/studio.js": ("studio.js", "text/javascript; charset=utf-8"),
+    "/calibration.js": ("calibration.js", "text/javascript; charset=utf-8"),
     "/phones.js": ("phones.js", "text/javascript; charset=utf-8"),
     "/timing.js": ("timing.js", "text/javascript; charset=utf-8"),
     "/analysis.js": ("analysis.js", "text/javascript; charset=utf-8"),

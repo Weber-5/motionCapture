@@ -27,6 +27,8 @@ captures/
 calibration/
 models/
 outputs/
+# Locally exported print layouts, CAD models, and UI previews.
+/output/
 *.onnx
 *.pth
 *.pt

@@ -109,10 +109,19 @@ def check(program, work, edition, *, cache=None):
             r["cached_samples"] > 0 for r in result["calibration"]["reports"].values()
         ):
             raise RuntimeError("Packaged ChArUco fit failed")
-        request("start", stage="floor", square_mm=90)
+        original = result["lens_takes"][0]
+        request("start", stage="intrinsics", square_mm=45, supplement="cam02")
         wait_for(lambda s: min(v["recorded"] for v in s["views"].values()) > 35)
         request("stop")
         result = wait_for(lambda s: not s["job"])
+        if len(result["calibration"]["sources"]) != 2 or not result["calibration"]["lens"]:
+            raise RuntimeError("Packaged lens supplement failed")
+        request("load-lens-take", name=original, square_mm=45)
+        result = wait_for(lambda s: not s["job"])
+        if result["calibration"]["sources"] != [original] or not result["calibration"]["lens"]:
+            raise RuntimeError("Packaged lens history failed")
+        request("start", stage="floor", square_mm=90, auto_floor=True)
+        result = wait_for(lambda s: not s["recording"] and not s["job"])
         if not result["calibration"]["floor"]:
             raise RuntimeError("Packaged floor fit failed")
         request("save-rig")
