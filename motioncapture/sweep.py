@@ -2,6 +2,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from hashlib import sha256
 from queue import Empty, Full, Queue
 from threading import Event, Thread
@@ -25,7 +26,7 @@ CELLS = ("左上", "上方", "右上", "左侧", "中心", "右侧", "左下", "
 
 def _signature(square_mm):
     return {
-        "version": 1,
+        "version": 2,
         "opencv": cv2.__version__,
         "av": av.__version__,
         "size": list(SIZE),
@@ -125,7 +126,14 @@ class Detector:
     def __init__(self):
         self.codec = av.CodecContext.create("mjpeg", "r")
         self.codec.options = {"err_detect": "explode"}
-        self.detectors = cal._detectors(None)
+        self.tags = cv2.aruco.ArucoDetector(cal.DICTIONARY)
+        params = cv2.aruco.CharucoParameters()
+        params.minMarkers = 1
+        self.board = cv2.aruco.CharucoDetector(cal.BOARD, params)
+        self.model = np.asarray(cal.BOARD.getObjPoints())[:, :, :2]
+        self.references = []
+        self.fixed_centres = None
+        self.moving_tags = 0
 
     def read(self, data):
         frames = self.codec.decode(av.Packet(data))
@@ -136,8 +144,64 @@ class Detector:
             raise ValueError("标定录像应为 1920 × 1080 横屏画面")
         return cv2.cvtColor(frame.to_ndarray(format="bgr24"), cv2.COLOR_BGR2GRAY)
 
+    def markers(self, gray):
+        markers, ids, _ = self.tags.detectMarkers(gray)
+        if ids is None:
+            return np.empty((0, 4, 2), np.float32), np.empty(0, np.int32)
+        valid = ids.ravel() < len(self.model)
+        return np.asarray(markers).reshape(-1, 4, 2)[valid], ids.ravel()[valid]
+
+    def remember(self, markers, ids):
+        self.references.append((markers.mean(axis=1), ids))
+        if len(self.references) == 10:
+            # A persistent plane also predicts the location of tags that are
+            # only intermittently readable. Require support in separate frames.
+            positions = np.concatenate([xy for xy, _ in self.references])
+            keys = np.concatenate([k for _, k in self.references])
+            frames = np.repeat(np.arange(10), [len(k) for _, k in self.references])
+            if len(set(keys)) >= 6:
+                model = self.model.mean(axis=1)
+                h, mask = cv2.findHomography(model[keys], positions, cv2.RANSAC, 4.0)
+                if h is not None:
+                    good = mask.ravel() != 0
+                    if len(set(keys[good])) >= 6 and len(set(frames[good])) >= 6:
+                        self.fixed_centres = cv2.perspectiveTransform(model[None], h)[0]
+
+    def foreground(self, markers, ids):
+        # The two existing prints reuse the same IDs. Never mask a whole image region:
+        # a close-up can occlude the floor and must still be usable in that region.
+        centres = markers.mean(axis=1)
+        if self.fixed_centres is None:
+            return np.ones(len(ids), dtype=bool)
+        return np.linalg.norm(self.fixed_centres[ids] - centres, axis=1) > 10
+
     def detect(self, gray):
-        return cal._detect(gray, self.detectors)
+        markers, ids = self.markers(gray)
+        keep = self.foreground(markers, ids)
+        if len(self.references) < 10:
+            self.remember(markers, ids)
+        markers, ids = markers[keep], ids[keep]
+        self.moving_tags = len(ids)
+        if len(ids) < 4:
+            return None
+        # Fit a single plane to whole tags before interpolating weaker corners.
+        # In particular don't feed two copies of a tag to CharucoDetector.
+        _, mask = cv2.findHomography(
+            self.model[ids].reshape(-1, 2), markers.reshape(-1, 2), cv2.RANSAC, 4.0
+        )
+        if mask is None:
+            return None
+        good = mask.reshape(-1, 4).sum(axis=1) >= 3
+        markers, ids = markers[good], ids[good]
+        if len(ids) < 4 or len(set(ids)) != len(ids):
+            return None
+        corners, keys, _, _ = self.board.detectBoard(
+            gray, markerCorners=list(markers[:, None]), markerIds=ids[:, None]
+        )
+        if keys is None or len(keys) < 10 or cal.BOARD.checkCharucoCornersCollinear(keys):
+            return None
+        found = POINTS[keys.ravel()], corners.reshape(-1, 2)
+        return found if cal._coherent_view(found) else None
 
 
 def _hint(count, missing, tilt, misses, frozen, stationary):
@@ -157,11 +221,12 @@ def _hint(count, missing, tilt, misses, frozen, stationary):
 
 
 class _Lane:
-    def __init__(self, square_mm):
+    def __init__(self, square_mm, previous=()):
         self.square_mm = square_mm
         self.queue = Queue(maxsize=3)
         self.skipped = self.errors = 0
         self.rows = []
+        self.candidates = []
         self.status = {
             "views": 0,
             "covered": [],
@@ -170,6 +235,8 @@ class _Lane:
             "outline": None,
         }
         self.views = Views()
+        for sample in previous:
+            self.views.add(sample)
         self.tilt = self.previous = self.changed = None
         self.misses = self.stationary = 0
 
@@ -189,13 +256,17 @@ class _Lane:
         if digest != self.previous:
             self.changed, self.previous = source, digest
         found = detector.detect(detector.read(jpeg))
+        if detector.moving_tags >= 2:
+            self.candidates.append(index)
         ids, uv = (_ids(found).tolist(), found[1].tolist()) if found is not None else ([], [])
         self.rows.append([index, source, host, digest, ids, uv])
         unique = self.views.add(found)
         count = len(self.views.accepted)
         self.misses = self.misses + 1 if found is None else 0
         self.stationary = self.stationary + 1 if found is not None and not unique else 0
-        if unique and (count in (6, 9, 12) or (count > 12 and count % 4 == 0)):
+        if unique and (
+            count in (6, 9, 12) or (count > 12 and (self.tilt is None or count % 4 == 0))
+        ):
             self.tilt = self.views.tilt(self.square_mm)
         missing = [c for i, c in enumerate(CELLS) if i not in self.views.covered]
         frozen = source - self.changed >= 2_000_000_000
@@ -242,10 +313,10 @@ class _Lane:
 class LiveSweep:
     """One bounded queue per slot. Missing samples always fall back to recorded packets."""
 
-    def __init__(self, square_mm):
+    def __init__(self, square_mm, previous=None):
         self.square_mm = square_mm
         self.closed = Event()
-        self.lanes = {n: _Lane(square_mm) for n in NAMES}
+        self.lanes = {n: _Lane(square_mm, (previous or {}).get(n, ())) for n in NAMES}
         self.workers = [
             Thread(target=lane.run, args=(self.closed,), name=f"ChArUco {n}", daemon=True)
             for n, lane in self.lanes.items()
@@ -279,6 +350,7 @@ class LiveSweep:
                     "packets": info["streams"][name]["packets_sha256"],
                     "timestamps": info["streams"][name]["timestamps_sha256"],
                     "samples": lane.rows,
+                    "candidates": lane.candidates,
                 }
                 for name, lane in self.lanes.items()
             },
@@ -343,11 +415,34 @@ def _cached_samples(entry, stream, times):
         return {}
 
 
-def _scan(path, stream, entry, progress):
+def _background(path, detector, length):
+    # Use time-separated frames so briefly holding the hand board still is harmless.
+    with av.open(str(path)) as video:
+        targets = set(np.linspace(0, length - 1, 10, dtype=int))
+        for i, packet in enumerate(video.demux(video.streams.video[0])):
+            if i in targets and packet.size:
+                gray = detector.read(packet)
+                # Improve recall on the distant print only for the background mask.
+                sharp = cv2.addWeighted(gray, 2.5, cv2.GaussianBlur(gray, (0, 0), 1.6), -1.5, 0)
+                detector.remember(*detector.markers(sharp))
+    return detector.fixed_centres is not None
+
+
+def _scan(path, stream, entry, progress, *, adaptive=False, allow_empty=False):
     times = timestamps(path)
     samples = _cached_samples(entry, stream, times)
     detector, views = Detector(), Views()
+    if adaptive and _background(path, detector, len(times)):
+        # Live detection did not yet have the full clip's stationary reference.
+        samples = {}
     cached = missed = 0
+    candidates = entry.get("candidates", []) if isinstance(entry, dict) else []
+    interesting = (
+        {i for i in candidates if type(i) is int and i in samples}
+        if isinstance(candidates, list)
+        else set()
+    )
+    observations = {}
     with av.open(str(path)) as video:
         index = 0
         for packet in video.demux(video.streams.video[0]):
@@ -370,16 +465,157 @@ def _scan(path, stream, entry, progress):
             else:
                 found = detector.detect(detector.read(packet))
                 missed += 1
+                if adaptive and detector.moving_tags >= 2:
+                    interesting.add(i)
+            if adaptive and found is not None:
+                interesting.add(i)
+                observations[i] = found
             views.add(found)
             if progress and i % (STRIDE * 10) == 0:
                 progress(i + 1, len(views.accepted))
         if index != len(times):
             raise ValueError(f"{path.parent.name}: 视频与时间戳帧数不符")
-    if not views.accepted:
+    if adaptive and len(views.accepted) < 12 and interesting:
+        # Only revisit nearby unsampled packets. Keep time order and bound extra work.
+        nearby = sorted(
+            {
+                j
+                for i in interesting
+                for j in range(i - STRIDE + 1, i + STRIDE)
+                if j % STRIDE and 0 <= j < len(times)
+            }
+        )
+        targets = set(_subset(nearby, 360))
+        with av.open(str(path)) as video:
+            for i, packet in enumerate(video.demux(video.streams.video[0])):
+                if not targets:
+                    break
+                if i not in targets:
+                    continue
+                targets.remove(i)
+                found = detector.detect(detector.read(packet))
+                if found is not None:
+                    observations[i] = found
+                    views.add(found)
+                missed += 1
+                if progress and missed % 20 == 0:
+                    progress(i + 1, len(views.accepted))
+        views = Views()
+        for index in sorted(observations):
+            views.add(observations[index])
+    if not views.accepted and not allow_empty:
         raise ValueError(
             f"{path.parent.name}: 未识别到可用标定板，请检查是否有实时画面、板面清晰度及遮挡。"
         )
     return views, cached, missed
+
+
+@dataclass
+class LensProgress:
+    metadata: dict
+    observations: dict
+    lenses: dict
+    errors: dict
+    sources: tuple
+
+    def summary(self):
+        return {
+            name: {
+                "views": len(self.observations[name]),
+                "error": self.errors.get(name),
+                "passed": name in self.lenses,
+            }
+            for name in NAMES
+        }
+
+
+def focal_spread(views, square_mm, lens):
+    """Sensitivity to removing each fifth of the observations, not an accuracy estimate."""
+    focal = np.diag(lens.K)[:2]
+    estimates = []
+    for fold in range(5):
+        subset = [v for i, v in enumerate(views) if i % 5 != fold]
+        _, k, _, _ = cal.estimate_lens(SIZE, subset, square_mm)
+        estimates.append(np.diag(k)[:2])
+    return float(np.max(np.ptp(estimates, axis=0) / focal))
+
+
+def collect_lenses(root, square_mm, progress=None, previous=None, target=None, identity=None):
+    """Keep partial observations in memory only after verifying all four original streams."""
+    from .recording import load_clip
+
+    info = load_clip(root, "intrinsics")
+    metadata = {key: info[key] for key in ("devices", "modes", "fps", "simulated")}
+    metadata.update(model=cal.MODEL, lens_square_mm=square_mm)
+    if identity:
+        cal.require_same_rig(metadata, identity)
+    if previous:
+        cal.require_same_rig(previous.metadata, info)
+        if previous.metadata["lens_square_mm"] != square_mm:
+            raise ValueError("补拍须沿用相同的实测格长")
+        if root.name in previous.sources:
+            raise ValueError("这段镜头录像已经加入，请选择另一段。")
+    cache = _cache(root, info, square_mm)
+    result = LensProgress(
+        metadata,
+        dict(previous.observations) if previous else {},
+        dict(previous.lenses) if previous else {},
+        dict(previous.errors) if previous else {},
+        (*previous.sources, root.name) if previous else (root.name,),
+    )
+    metadata["lens_sources"] = list(result.sources)
+    slots = [target] if target else [n for n in NAMES if n not in result.lenses]
+
+    def collect(name):
+        def report(frame, count):
+            if progress:
+                progress(f"镜头标定 · {name} · 第 {frame} 帧 · 本段 {count} 个视图")
+
+        current, hits, extra = _scan(
+            root / name / "intrinsics.mkv",
+            info["streams"][name],
+            cache.get(name, {}),
+            report,
+            adaptive=not info["simulated"],
+            allow_empty=True,
+        )
+        views = Views()
+        for sample in result.observations.get(name, ()):
+            views.add(sample)
+        for sample in current.accepted:
+            views.add(sample)
+        try:
+            lens = _fit(name, views, square_mm, hits, extra)
+            spread = focal_spread(views.fitting_views(40), square_mm, lens)
+            if not np.isfinite(spread) or spread > 0.15:
+                raise ValueError(f"{name}: 焦距估计不稳定，请移到画面不同位置，改变倾角后逐次停稳")
+            lens.report["focal_spread_pct"] = round(100 * spread, 1)
+        except (ValueError, cv2.error) as exc:
+            message = str(exc) if isinstance(exc, ValueError) else "未收敛，请补拍清晰的侧倾姿态"
+            return name, views.accepted, None, message
+        return name, views.accepted, lens, None
+
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="collect") as pool:
+        for name, samples, lens, message in pool.map(collect, slots):
+            result.observations[name] = samples
+            if lens is None:
+                result.lenses.pop(name, None)
+                result.errors[name] = message
+            else:
+                result.lenses[name] = lens
+                result.errors.pop(name, None)
+    return result
+
+
+def _fit(name, views, square_mm, cached, missed):
+    lens = cal.fit_views(name, SIZE, views.fitting_views(40), square_mm)
+    lens.report.update(
+        unique_views=len(views.accepted),
+        covered_cells=sorted(views.covered),
+        cached_samples=cached,
+        computed_samples=missed,
+    )
+    return lens
 
 
 def fit_sweep(root, info, square_mm, progress, *, legacy=False):
@@ -400,15 +636,7 @@ def fit_sweep(root, info, square_mm, progress, *, legacy=False):
                 return cal.fit_lens(root / name, usb=True, square_mm=square_mm, progress=report)
             path = root / name / "intrinsics.mkv"
             views, cached, missed = _scan(path, stream, cache.get(name, {}), report)
-            used = views.fitting_views(40)
-            lens = cal.fit_views(name, SIZE, used, square_mm)
-            lens.report.update(
-                unique_views=len(views.accepted),
-                covered_cells=sorted(views.covered),
-                cached_samples=cached,
-                computed_samples=missed,
-            )
-            return lens
+            return _fit(name, views, square_mm, cached, missed)
         except cv2.error as exc:
             raise ValueError(f"{name}: 镜头标定未收敛，请检查清晰度和倾角并重拍") from exc
         except av.FFmpegError as exc:

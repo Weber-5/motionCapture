@@ -258,6 +258,7 @@ class Clip:
         trial=None,
         rig_sha256=None,
         lens_square_mm=None,
+        lens_seed=None,
         background=None,
         preflight=None,
     ):
@@ -289,6 +290,7 @@ class Clip:
         }
         self.error = None
         self.lens_square_mm = lens_square_mm
+        self.lens_seed = lens_seed
         self.sweep = None
         self.background = background
         if preflight is not None:
@@ -326,7 +328,7 @@ class Clip:
                     from .sweep import LiveSweep
 
                     with suppress(RuntimeError):
-                        self.sweep = LiveSweep(self.lens_square_mm)
+                        self.sweep = LiveSweep(self.lens_square_mm, self.lens_seed)
                 self.stack = stack.pop_all()
             return self
         except Exception as exc:

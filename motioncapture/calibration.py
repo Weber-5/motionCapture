@@ -165,7 +165,7 @@ def _detect(gray, detectors):
     return view if _coherent_view(view) else None
 
 
-def board_outline(jpeg, lens=None):
+def board_outline(jpeg, lens=None, *, floor_slot=None):
     """Preview-only overlay, returned separately in full-resolution sensor coordinates."""
     gray = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
     if gray is None:
@@ -174,7 +174,23 @@ def board_outline(jpeg, lens=None):
         detected = _detect(gray, _detectors(lens))
     except TileLayoutError:
         return {"corners": 0, "outline": [], "warning": "拼板方向有误，请检查四页顺序"}
-    return outline(detected)
+    result = outline(detected)
+    if result and floor_slot and lens is not None:
+        obj, pixels = detected
+        # Scale does not affect the signs used for this orientation check.
+        try:
+            _, camera = floor_pose(floor_slot, SIZE, *lens, obj, pixels, 90)
+            inspect_usb_camera(camera)
+        except (cv2.error, ValueError):
+            result["warning"] = "请核对板面方向和机位，+Y 朝 01、02"
+        else:
+            result["points"] = {
+                f"{x},{y}": pair
+                for (x, y), pair in zip(
+                    np.rint(obj[:, :2] / SQUARE).astype(int), pixels.round(2).tolist()
+                )
+            }
+    return result
 
 
 def outline(detected):
@@ -305,11 +321,11 @@ def fit_views(name, size, views, square_mm):
     views = [view for view in views if _coherent_view(view)]
     if len(views) < 12:
         raise ValueError(
-            f"{name}: 仅 {len(views)} 个有效视图，至少需要 12 个，请移动标定板并重拍镜头标定"
+            f"{name}: 仅 {len(views)} 个有效视图，至少需要 12 个，请换位置和倾角再补拍"
         )
     rms, K, d, tilt = estimate_lens(size, views, square_mm)
     if not np.isfinite(tilt) or tilt < 15:
-        raise ValueError(f"{name}: 标定板倾角跨度 {tilt:.1f}°，请改变倾角至少 15° 后重拍")
+        raise ValueError(f"{name}: 目前倾角跨度 {tilt:.1f}°，请向不同方向倾斜补拍，跨度至少 15°")
     if not np.isfinite(rms) or not np.isfinite(K).all() or not np.isfinite(d).all():
         raise ValueError(f"{name}: 内参拟合失败，请重拍中心、四周和不同倾角")
     return Lens(
@@ -332,9 +348,14 @@ def fit_floor(folder, lens, floor_square_mm, *, usb=False):
     for obj, image in floor:
         for point, uv in zip(obj, image):
             groups.setdefault(tuple(point), []).append(uv)
-    if any(
-        np.max(np.linalg.norm(uv - np.median(uv, axis=0), axis=1)) > 3 for uv in groups.values()
-    ):
+    # Keep the v1 displacement diagnostic, but allow exploratory calibration
+    # with jittery corners. The pose still uses per-ID median observations.
+    offsets = np.concatenate(
+        [np.linalg.norm(uv - np.median(uv, axis=0), axis=1) for uv in groups.values()]
+    )
+    max_offset = float(offsets.max())
+    above_limit = int(np.count_nonzero(offsets > 3))
+    if above_limit and not usb:
         raise ValueError(f"{folder.name}: 地面角点偏移超过 3 px，请固定相机和地面板后重拍")
     if usb:
         groups = {k: v for k, v in groups.items() if len(v) >= 3}
@@ -353,6 +374,16 @@ def fit_floor(folder, lens, floor_square_mm, *, usb=False):
     }
     if usb:
         report.update(inspect_usb_camera(camera))
+        report.update(
+            floor_max_offset_px=max_offset,
+            floor_observations=len(offsets),
+            floor_offsets_over_3px=above_limit,
+        )
+        if above_limit:
+            report["warnings"].append(
+                f"地面角点偏移超过 3 px（最大 {max_offset:.2f} px，"
+                f"{above_limit}/{len(offsets)} 次）。允许试跑，测量前请复核标定。"
+            )
     return camera, report
 
 

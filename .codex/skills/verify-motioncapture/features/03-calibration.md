@@ -8,6 +8,7 @@ An operator generates the lens and floor targets and estimates a metric rig from
 - `calibrate-4` reads known camera sweeps and one stationary common floor target.
 - `calibration-reject` refuses duplicate camera folders or changed USB bindings.
 - `test_placement.py` checks fixed background vs foreground, shifted/obscured views, the preflight lock, preservation of suspect takes and refusal before reconstruction. `test_sweep.py` covers sampled detections and stale or partial caches.
+- Run `.\.venv\Scripts\python.exe -B -m pytest tests/test_calibration_resume.py` for offline lens history, cross-take deduplication, locked passing cameras, a matching stationary print, orientation and focal sensitivity. In a disposable simulated Studio session, select a passed slot and use 补拍, then 重算录像 on the original recording. Enter 地面标定, pause automatic capture, resume and verify a single three-second take followed by manual 保存标定.
 
 ## How to get to it (user POV)
 

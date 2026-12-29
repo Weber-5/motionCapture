@@ -67,6 +67,7 @@ class Station:
         self.result = self.motion_rig = None
         self.job = None
         self.thread = None
+        self.floor_timer = None
         self.current = None
         self.completed = {}
         self.rois = {}
@@ -138,6 +139,7 @@ class Station:
                 "completed": self.completed.copy(),
                 "job": self.job.copy() if self.job else None,
                 "calibration": self.calibration.status(offline=bool(directory["error"])),
+                "lens_takes": [] if directory["error"] else self.library.lens_takes,
                 "inventory": inventory(self.devices, self.bindings, self.rig.simulate),
             }
 
@@ -252,14 +254,47 @@ class Station:
         self.thread = threading.Thread(target=run, name=kind)
         self.thread.start()
 
-    def _start(self, stage, trial, square_mm, use_led=False, confirmed=False):
+    def _load_lens_take(self, message):
+        root = self.library.lens_take(message.get("name"))
+        square = message.get("square_mm")
+        supplement = message.get("supplement")
+        identity = self.rig.identity() if self.rig.views else None
+        self.calibration.validate("intrinsics", square, identity, supplement)
+
+        def progress(label):
+            with self.lock:
+                self.job["label"] = label
+
+        def accept(result):
+            if result.metadata["simulated"] is not self.rig.simulate:
+                raise ValueError("不可混用真实与模拟片段")
+            self.calibration.begin("intrinsics", square, supplement)
+            self.calibration.accept("intrinsics", result)
+
+        self._run_job(
+            "verify",
+            "校验并重算历史镜头录像",
+            lambda: self.calibration.collect(root, square, supplement, progress, identity),
+            accept,
+        )
+
+    def _start(
+        self,
+        stage,
+        trial,
+        square_mm,
+        use_led=False,
+        confirmed=False,
+        supplement=None,
+        auto_floor=False,
+    ):
         if not isinstance(trial, str) or len(trial) > 50:
             raise ValueError("试次名称最多 50 字")
         trial = trial.strip() or "动作"
         if self.rig.clip:
             raise ValueError("请先停止录制")
         if stage in ("intrinsics", "floor"):
-            self.calibration.begin(stage, square_mm, self.rig)
+            self.calibration.validate(stage, square_mm, self.rig.identity(), supplement)
         # Only a server-generated ID is ever used as a directory component.
         directory = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         profile = self.calibration.path if stage == "motion" else None
@@ -277,9 +312,19 @@ class Station:
             rois=self.rois.copy() if stage == "motion" and use_led else None,
             rig_sha256=self.calibration.digest if profile else None,
             lens_square_mm=square_mm,
+            lens_seed=self.calibration.draft.observations
+            if stage == "intrinsics" and supplement
+            else None,
             background=self.calibration.background if profile else None,
             preflight=preflight,
         )
+        if stage in ("intrinsics", "floor"):
+            self.calibration.begin(stage, square_mm, supplement)
+        if stage == "floor" and auto_floor:
+            # Finalize even when the preview window is minimized and its timers pause.
+            self.floor_timer = threading.Timer(3, self._finish_floor, args=(self.rig.clip,))
+            self.floor_timer.daemon = True
+            self.floor_timer.start()
         if stage == "motion":
             self.motion = self.review = None
             self.motion_rig = profile.name if profile else None
@@ -288,8 +333,19 @@ class Station:
         self.completed.pop(stage, None)
         self.notice = ""
 
+    def _finish_floor(self, clip):
+        with self.lock:
+            if clip is not None and self.rig.clip is clip:
+                try:
+                    self._stop()
+                except (RuntimeError, ValueError) as exc:
+                    self.notice = str(exc)
+
     def _stop(self):
         clip = self.rig.detach()
+        if self.floor_timer:
+            self.floor_timer.cancel()
+            self.floor_timer = None
 
         def progress(label):
             with self.lock:
@@ -316,6 +372,8 @@ class Station:
                 self.library.refresh()
             else:
                 self.calibration.accept(clip.stage, fit)
+                if clip.stage == "intrinsics":
+                    self.library.refresh()
             self.completed[clip.stage] = {
                 "id": clip.root.name,
                 "trial": info["trial"],
@@ -523,6 +581,7 @@ class Station:
                     "use-host-time",
                     "archive",
                     "use-rig",
+                    "load-lens-take",
                     "open-take",
                     "open-output",
                 )
@@ -576,7 +635,11 @@ class Station:
                     save_bindings(mapping, self.devices, self.rig.simulate)
                     self.rois.clear()
                     self.bindings = mapping
+                    draft = self.calibration.draft
                     self.calibration.reset()
+                    if draft and draft.metadata["devices"] == mapping:
+                        self.calibration.accept("intrinsics", draft)
+                        self.calibration.squares["intrinsics"] = draft.metadata["lens_square_mm"]
                     self.notice = ""
                 except Exception:
                     self.rig.close()
@@ -597,6 +660,8 @@ class Station:
                 self._correct(None, host=True)
             elif op == "open-take":
                 self._open_take(message.get("name"))
+            elif op == "load-lens-take":
+                self._load_lens_take(message)
             elif op == "solve":
                 self._solve(message)
             elif op == "cancel-solve":
@@ -616,6 +681,8 @@ class Station:
                     message.get("square_mm"),
                     message.get("use_led", False),
                     message.get("placement_confirmed") is True,
+                    message.get("supplement"),
+                    message.get("auto_floor") is True,
                 )
             elif op == "scene":
                 if message.get("stage") not in ("intrinsics", "floor", "motion"):
@@ -806,14 +873,22 @@ class Handler(BaseHTTPRequestHandler):
                     raw, stamp = station.rig.latest(name)
                     image = station.rig.preview_image(name, raw)
                     meta = {}
-                    if urlsplit(self.path).query == "board":
+                    detection = urlsplit(self.path).query
+                    if detection in ("board", "floor"):
                         clip = station.rig.clip
                         if clip and clip.sweep:
                             hint = clip.sweep.lanes[name].status
                             lag = stamp - hint.get("source_ns", 0)
                             overlay = hint["outline"] if 0 <= lag < 250_000_000 else None
                         else:
-                            overlay = board_outline(raw, station.calibration.parameters(name))
+                            floor = detection == "floor"
+                            overlay = board_outline(
+                                raw,
+                                station.calibration.parameters(name) if floor else None,
+                                floor_slot=name if floor else None,
+                            )
+                            if overlay and floor:
+                                overlay["stamp"] = str(stamp)
                         meta["X-Board"] = json.dumps(overlay)
                 except ValueError:
                     # A request can be in flight when the operator closes all previews.

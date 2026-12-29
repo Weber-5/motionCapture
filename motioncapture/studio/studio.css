@@ -486,15 +486,35 @@ aside section {
 #calibration .row:first-child {
   margin-top: 0;
 }
-#reuse {
+#reuse,
+#lens-history {
   margin-top: 0.85rem;
   display: flex;
   gap: 0.45rem;
   font-size: 0.9rem;
 }
-#reuse select {
+#reuse select,
+#lens-history select {
   flex: 1;
   width: 40%;
+}
+#lens-progress {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
+  margin-bottom: 0.65rem;
+}
+#lens-progress button {
+  font-size: 0.9rem;
+  padding: 0.45em;
+  font-variant-numeric: tabular-nums;
+  color: var(--warn);
+}
+#lens-progress button.ok {
+  color: var(--good);
+}
+#lens-progress button[aria-pressed="true"] {
+  border-color: var(--accent);
 }
 #quality {
   font-size: 0.95rem;

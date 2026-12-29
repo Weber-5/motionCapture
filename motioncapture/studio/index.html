@@ -103,8 +103,15 @@
             >实测格长 (mm)<input id="square" required type="number" min="0.01" step="any" value="45"
           /></label>
           <button id="board-download">下载打印图案</button>
+          <div id="lens-history" hidden>
+            <select id="lens-take" aria-label="历史镜头录像"></select>
+            <button id="load-lens">重算录像</button>
+          </div>
           <p id="instruction"></p>
+          <div id="lens-progress" hidden></div>
           <div id="calibration-progress" role="status"></div>
+          <button id="floor-auto" class="wide" hidden>暂停自动拍摄</button>
+          <button id="supplement" class="wide primary" hidden>补拍未通过机位</button>
           <button id="board-record" class="wide primary">开始拍摄</button>
           <button id="save-rig" class="wide primary" hidden>保存标定</button>
           <div id="quality"></div>

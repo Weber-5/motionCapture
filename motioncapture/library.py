@@ -38,14 +38,18 @@ class Library:
         self.refresh()
 
     def refresh(self):
-        self.recordings = {
-            folder.name: {
-                "trial": str(data.get("trial") or "动作"),
-                "calibration": data.get("rig_sha256"),
-            }
-            for folder, data in _entries(self.takes, MANIFEST)
-            if data.get("simulated") is self.simulated and data.get("stage") == "motion"
-        }
+        self.lens_takes = []
+        self.recordings = {}
+        for folder, data in _entries(self.takes, MANIFEST):
+            if data.get("simulated") is not self.simulated:
+                continue
+            if data.get("stage") == "intrinsics":
+                self.lens_takes.append(folder.name)
+            elif data.get("stage") == "motion":
+                self.recordings[folder.name] = {
+                    "trial": str(data.get("trial") or "动作"),
+                    "calibration": data.get("rig_sha256"),
+                }
         self.exports = {
             folder.name: {
                 "trial": str(data.get("trial") or "动作"),
@@ -62,6 +66,14 @@ class Library:
                 for file in ("capture.npz", "review.html", "angles.csv", "landmarks.csv")
             )
         }
+
+    def lens_take(self, name):
+        if not isinstance(name, str) or name not in self.lens_takes:
+            raise ValueError("请选择本机镜头标定录像")
+        folder = self.takes / name
+        if folder.resolve() != self.takes.resolve() / name:
+            raise ValueError("镜头标定目录已变更")
+        return folder
 
     def take(self, name):
         if not isinstance(name, str) or name not in self.recordings:

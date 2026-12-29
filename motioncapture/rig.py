@@ -371,6 +371,7 @@ class Rig:
         trial=None,
         rig_sha256=None,
         lens_square_mm=45,
+        lens_seed=None,
         background=None,
         preflight=None,
     ):
@@ -397,6 +398,7 @@ class Rig:
                 trial=trial,
                 rig_sha256=rig_sha256,
                 lens_square_mm=lens_square_mm if stage == "intrinsics" else None,
+                lens_seed=lens_seed,
                 background=background,
                 preflight=preflight,
             )

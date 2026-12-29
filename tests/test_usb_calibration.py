@@ -93,7 +93,7 @@ def test_imported_motion_rejects_mismatched_devices_even_at_1080p(scratch):
         load_motion_rig(path, scratch / "absent")
 
 
-def test_live_outline_and_unstable_floor_rejection(scratch, monkeypatch):
+def test_live_outline_and_floor_offset_warning(scratch, monkeypatch):
     from motioncapture import calibration
     from motioncapture.layout import SIZE
 
@@ -111,8 +111,20 @@ def test_live_outline_and_unstable_floor_rejection(scratch, monkeypatch):
     with pytest.raises(ValueError, match="不足 4"):
         calibration.fit_floor(scratch / "cam01", lens, 90, usb=True)
     views.append((points, pixels + [4.0, 0]))
+    fitted, report = calibration.fit_floor(scratch / "cam01", lens, 90, usb=True)
+    np.testing.assert_allclose(fitted.center, truth.center, atol=1e-4)
+    assert report["floor_max_offset_px"] == pytest.approx(4)
+    assert report["floor_offsets_over_3px"] == len(points)
+    assert report["floor_observations"] == 4 * len(points)
+    assert any("3 px" in w and "允许试跑" in w for w in report["warnings"])
+    (scratch / "cam01").mkdir()
+    (scratch / "cam01" / "floor.mkv").touch()
     with pytest.raises(ValueError, match="3 px"):
-        calibration.fit_floor(scratch / "cam01", lens, 90, usb=True)
+        calibration.fit_floor(scratch / "cam01", lens, 90)
+    views[-1] = (points, pixels + [3.0, 0])
+    _, report = calibration.fit_floor(scratch / "cam01", lens, 90, usb=True)
+    assert report["floor_offsets_over_3px"] == 0
+    assert not any("3 px" in w for w in report["warnings"])
     views[:] = [(points[:9], pixels[:9])] * 4
     with pytest.raises(ValueError, match="10"):
         calibration.fit_floor(scratch / "cam01", lens, 90, usb=True)
